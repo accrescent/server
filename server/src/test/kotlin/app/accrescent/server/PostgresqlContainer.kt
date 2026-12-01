@@ -22,7 +22,7 @@ object PostgresqlContainer {
     private val POSTGRESQL_IMAGE = DockerImageName
         .parse(
             // renovate: datasource=docker
-            "postgres:18@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4"
+            "postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
         )
         .asCompatibleSubstituteFor("postgres")
 

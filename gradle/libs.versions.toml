@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 [versions]
-agp = "9.5.1"
+agp = "9.5.3"
 apksig = "9.5.3"
 appstore-api = "1.5.0.4.20261126001242.e6386cd07bc7"
 arrow = "2.3.0.1"

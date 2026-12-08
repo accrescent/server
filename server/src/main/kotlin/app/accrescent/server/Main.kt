@@ -48,9 +48,10 @@ fun main() = runBlocking {
 
     // Set up the data store
     val vertx = Vertx.vertx()
-    val dataStore = when (val dataStoreConfig = config.dataStore) {
-        DataStoreConfig.Memory -> MemoryDataStore(vertx)
-        is DataStoreConfig.Postgresql -> PostgresqlDataStore(vertx, dataStoreConfig)
+    val [dataStore, closeDataStore] = when (val dataStoreConfig = config.dataStore) {
+        DataStoreConfig.Memory -> MemoryDataStore(vertx).let { it to it::close }
+        is DataStoreConfig.Postgresql ->
+            PostgresqlDataStore(vertx, dataStoreConfig).let { it to it::close }
     }
     dataStore.migrateToHead().getOrElse {
         logger.error("Failed migrating database to latest schema: {}", it)
@@ -87,8 +88,7 @@ fun main() = runBlocking {
         // The default is to use only one of the event loops, so ensure we use all of them
         DeploymentOptions().setInstances(VertxOptions.DEFAULT_EVENT_LOOP_POOL_SIZE),
     )
-    deployment.otherwiseEmpty().await()
-    if (deployment.failed()) {
+    val deploymentId = deployment.otherwiseEmpty().await() ?: run {
         logger.error("Failed to start the server", deployment.cause())
         exitProcess(1)
     }
@@ -98,13 +98,24 @@ fun main() = runBlocking {
         Runtime.getRuntime().addShutdownHook(
             Thread {
                 logger.info("Shutting down the server")
+
+                val undeploy = vertx.undeploy(deploymentId)
+                undeploy.otherwiseEmpty().await()
+                if (undeploy.failed()) {
+                    logger.error("Failed to stop the HTTP server cleanly", undeploy.cause())
+                }
+
+                closeDataStore().getOrElse {
+                    logger.error("Failed to close the data store cleanly: {}", it)
+                }
+
                 val close = vertx.close()
                 close.otherwiseEmpty().await()
                 if (close.failed()) {
-                    logger.error("Failed to shut down the server cleanly", close.cause())
-                } else {
-                    logger.info("Server shut down")
+                    logger.error("Failed to close Vert.x cleanly", close.cause())
                 }
+
+                logger.info("Server shut down")
             },
         )
     } catch (_: IllegalStateException) {

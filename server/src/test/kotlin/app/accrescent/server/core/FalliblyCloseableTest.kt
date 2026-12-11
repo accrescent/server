@@ -56,7 +56,9 @@ class FalliblyCloseableTest {
             Unit.right()
         }
 
-        runCatching { resource.use<Int, Nothing, String, _> { throw Exception("block threw") }.unwrap() }
+        assertThrows(Exception::class.java) {
+            resource.use<Int, Nothing, String, _> { throw Exception("block threw") }.unwrap()
+        }
 
         assertTrue(closeCalled)
     }

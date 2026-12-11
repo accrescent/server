@@ -359,13 +359,14 @@ class SmallRyeConfigLoader(private val secretVaults: Map<String, SecretVault>) :
                 .getOrNull()
                 ?: throw IllegalArgumentException("\"$value\" is not a valid HTTP(S) URI")
         }
-        private val DATASTORE_BACKEND_CONVERTER = Converters.newEmptyValueConverter { value ->
-            DataStoreBackend.entries.find { it.propertyValue == value }
-                ?: throw IllegalArgumentException(
-                    "\"$value\" is not one of " +
-                            DataStoreBackend.entries.joinToString { "\"${it.propertyValue}\"" }
-                )
-        }
+        private val DATASTORE_BACKEND_CONVERTER: Converter<DataStoreBackend> =
+            Converters.newEmptyValueConverter { value ->
+                DataStoreBackend.entries.find { it.propertyValue == value }
+                    ?: throw IllegalArgumentException(
+                        "\"$value\" is not one of " +
+                                DataStoreBackend.entries.joinToString { "\"${it.propertyValue}\"" }
+                    )
+            }
     }
 }
 

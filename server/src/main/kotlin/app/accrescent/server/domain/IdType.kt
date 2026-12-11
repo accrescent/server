@@ -12,6 +12,7 @@ package app.accrescent.server.domain
 enum class IdType {
     APP,
     APP_DRAFT,
+    APP_DRAFT_ICON_UPLOAD,
     APP_DRAFT_LISTING,
     APP_PACKAGE,
     BLOB_OBJECT_KEY,

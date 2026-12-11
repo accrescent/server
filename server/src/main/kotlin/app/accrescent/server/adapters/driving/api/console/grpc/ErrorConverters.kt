@@ -6,6 +6,7 @@ package app.accrescent.server.adapters.driving.api.console.grpc
 
 import app.accrescent.server.core.Error
 import app.accrescent.server.domain.ports.driving.api.console2.ActiveAppDraftLimitExceededError
+import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIconAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingTextAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftError
 import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftListingTextError
@@ -21,6 +22,7 @@ import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSumma
 import app.accrescent.server.domain.ports.driving.api.console2.ServerError
 import app.accrescent.server.domain.ports.driving.api.console2.UnauthenticatedError
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextError
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconError
 import build.buf.gen.accrescent.console.v1.ErrorReason
 import com.google.rpc.Code
 import com.google.rpc.ErrorInfo
@@ -117,6 +119,17 @@ fun toStatus(error: UpdateAppDraftListingTextError): Status {
             status(ErrorReason.ERROR_REASON_INSUFFICIENT_PERMISSION, error)
 
         is EtagMismatchError -> status(ErrorReason.ERROR_REASON_ETAG_MISMATCH, error)
+        is ServerError -> toStatus(error)
+    }
+}
+
+fun toStatus(error: UploadAppDraftIconError): Status {
+    return when (error) {
+        is UnauthenticatedError -> status(ErrorReason.ERROR_REASON_UNAUTHENTICATED, error)
+        is InsufficientPermissionError ->
+            status(ErrorReason.ERROR_REASON_INSUFFICIENT_PERMISSION, error)
+
+        is AppDraftIconAlreadyExistsError -> status(ErrorReason.ERROR_REASON_ALREADY_EXISTS, error)
         is ServerError -> toStatus(error)
     }
 }

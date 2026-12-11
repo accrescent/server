@@ -93,6 +93,27 @@ suspend fun SqlConnection.executeSingleQuery(
 }
 
 /**
+ * Executes a statement which may affect any number of rows.
+ *
+ * @param sql the SQL statement to execute.
+ * @param params the statement's parameters.
+ * @param mapError converter from exceptions thrown during execution to [DataStoreError].
+ * @return the number of rows the statement affected.
+ */
+context(raise: Raise<DataStoreError>)
+suspend fun SqlConnection.executeUpdate(
+    sql: String,
+    params: Tuple,
+    mapError: (Throwable) -> DataStoreError,
+): Int {
+    val rows = catch({ preparedQuery(sql).execute(params).coAwait() }) {
+        raise.raise(mapError(it))
+    }
+
+    return rows.rowCount()
+}
+
+/**
  * Executes a query which should affect at most one row.
  *
  * Raises [DataStoreError.IllegalState] if any number of rows are affected other than zero or one.

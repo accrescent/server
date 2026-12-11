@@ -9,6 +9,7 @@ import app.accrescent.server.core.TcpPort
 import app.accrescent.server.domain.authn.ExternalUserId
 import app.accrescent.server.domain.uri.HttpUri
 import java.net.InetAddress
+import java.nio.file.Path
 
 /**
  * The application configuration.
@@ -17,12 +18,16 @@ import java.net.InetAddress
  * @property authn the user authentication configuration.
  * @property authz the user authorization configuration.
  * @property dataStore the data store configuration.
+ * @property blobStorage the blob storage configuration.
+ * @property tempFiles the temporary file configuration.
  */
 data class ApplicationConfig(
     val server: ServerConfig,
     val authn: AuthnConfig,
     val authz: AuthzConfig,
     val dataStore: DataStoreConfig,
+    val blobStorage: BlobStorageConfig,
+    val tempFiles: TempFilesConfig,
 )
 
 /**
@@ -98,6 +103,45 @@ sealed class DataStoreConfig {
         val database: NonEmptyString,
     ) : DataStoreConfig()
 }
+
+/**
+ * Blob storage configuration.
+ */
+sealed class BlobStorageConfig {
+    /**
+     * Configuration for blob storage backed by the local filesystem.
+     *
+     * Upload events are delivered in server memory and all data is lost when the server exits, so
+     * this backend is intended only for development and testing.
+     */
+    data object Local : BlobStorageConfig()
+
+    /**
+     * Configuration for blob storage backed by Google Cloud Storage with upload events delivered by
+     * Google Cloud Pub/Sub.
+     *
+     * @property appDraftIconUploadBucket the name of the bucket users upload app draft icons to.
+     * @property appDraftIconUploadSubscription the resource name of the Pub/Sub subscription
+     * receiving
+     * [Cloud Storage notifications](https://docs.cloud.google.com/storage/docs/pubsub-notifications)
+     * for uploads to [appDraftIconUploadBucket], of the form
+     * `projects/<project>/subscriptions/<subscription>`.
+     * @property privateBucket the name of the bucket for storing blobs private to the server.
+     */
+    data class Gcs(
+        val appDraftIconUploadBucket: NonEmptyString,
+        val appDraftIconUploadSubscription: NonEmptyString,
+        val privateBucket: NonEmptyString,
+    ) : BlobStorageConfig()
+}
+
+/**
+ * Temporary file configuration.
+ *
+ * @property directory the directory in which to create temporary files, such as app files
+ * downloaded for processing.
+ */
+data class TempFilesConfig(val directory: Path)
 
 /**
  * The endpoint of a PostgreSQL server and the means of authenticating to it.

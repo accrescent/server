@@ -4,9 +4,11 @@
 
 package app.accrescent.server.adapters.driving.api.console.vertx
 
+import app.accrescent.server.adapters.driven.blobstorage2.LocalBlobStorage
 import app.accrescent.server.adapters.driven.datastore2.vertx.MemoryDataStore
 import app.accrescent.server.adapters.driven.randomsource.DeterministicRandomSource
 import app.accrescent.server.adapters.driven.timestampsource.FixedTimestampSource
+import app.accrescent.server.core.unwrap
 import app.accrescent.server.domain.IdGenerator
 import app.accrescent.server.domain.api.console2.ConsoleApiImpl
 import app.accrescent.server.domain.authn.ExternalUserId
@@ -59,11 +61,16 @@ class GrpcWebConsoleApiServerTest {
     companion object {
         private val vertx = Vertx.vertx()
         private val client = vertx.createHttpClient()
+        private val blobStorage =
+            LocalBlobStorage.start(DeterministicRandomSource(), FixedTimestampSource()).unwrap()
         private val consoleApi = ConsoleApiImpl(
             dataStore = MemoryDataStore(vertx),
+            blobStorage = blobStorage,
             idGenerator = IdGenerator(DeterministicRandomSource()),
             timestampSource = FixedTimestampSource(),
             adminExternalUserId = ExternalUserId.Github(1),
+            appDraftIconUploadBucketName = "app-draft-icon-uploads",
+            privateBucketName = "private",
         )
         private lateinit var server: HttpServer
 
@@ -85,6 +92,7 @@ class GrpcWebConsoleApiServerTest {
         @JvmStatic
         fun stopServer() {
             vertx.close().await()
+            blobStorage.close()
         }
 
         /**

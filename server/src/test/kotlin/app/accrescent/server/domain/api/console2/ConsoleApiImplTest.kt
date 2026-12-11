@@ -4,10 +4,13 @@
 
 package app.accrescent.server.domain.api.console2
 
+import app.accrescent.server.CLIENT_ERROR_STATUSES
 import app.accrescent.server.UNIX_EPOCH
+import app.accrescent.server.adapters.driven.blobstorage2.LocalBlobStorage
 import app.accrescent.server.adapters.driven.datastore2.vertx.MemoryDataStore
 import app.accrescent.server.adapters.driven.randomsource.DeterministicRandomSource
 import app.accrescent.server.adapters.driven.timestampsource.FixedTimestampSource
+import app.accrescent.server.core.Bytes
 import app.accrescent.server.core.NonNegativeInt
 import app.accrescent.server.core.PositiveInt
 import app.accrescent.server.core.unwrap
@@ -19,9 +22,12 @@ import app.accrescent.server.domain.appstore.AppName
 import app.accrescent.server.domain.appstore.AppShortDescription
 import app.accrescent.server.domain.authn.ExternalUserId
 import app.accrescent.server.domain.config.SessionLifetime
+import app.accrescent.server.domain.file.TempFileFactory
+import app.accrescent.server.domain.ports.driven.blobstorage2.BlobStorage
 import app.accrescent.server.domain.ports.driven.datastore2.DataStore
 import app.accrescent.server.domain.ports.driven.timestampsource.TimestampSource
 import app.accrescent.server.domain.ports.driving.api.console2.ActiveAppDraftLimitExceededError
+import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIconAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingText
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingTextAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftSummary
@@ -44,10 +50,15 @@ import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSumma
 import app.accrescent.server.domain.ports.driving.api.console2.Organization
 import app.accrescent.server.domain.ports.driving.api.console2.UnauthenticatedError
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextRequest
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconRequest
 import app.accrescent.server.domain.ports.driving.api.console2.User
 import app.accrescent.server.domain.ports.driving.api.console2.UserRole
+import app.accrescent.server.domain.uploadevent.UploadEventProcessorImpl
+import app.accrescent.server.httpGet
+import app.accrescent.server.httpPut
 import app.accrescent.server.impl.v1.ListAppDraftSummariesPageToken
 import app.accrescent.server.impl.v1.listAppDraftSummariesPageToken
+import app.accrescent.server.pngImage
 import arrow.core.None
 import arrow.core.Some
 import com.google.protobuf.timestamp
@@ -55,17 +66,28 @@ import io.vertx.core.Vertx
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.AutoClose
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertInstanceOf
+import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
+import java.net.HttpURLConnection
+import java.nio.file.Path
 import kotlin.io.encoding.Base64
 
 class ConsoleApiImplTest {
+    @TempDir
+    private lateinit var tempDir: Path
+
+    @AutoClose
+    private val blobStorage =
+        LocalBlobStorage.start(DeterministicRandomSource(), FixedTimestampSource()).unwrap()
+
     @Test
     suspend fun `createAppDraft returns Unauthenticated for unauthenticated request`() {
         withMigratedDataStore { dataStore ->
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.createAppDraft(
                 CallContext(None),
@@ -84,7 +106,7 @@ class ConsoleApiImplTest {
                 tx.createOrgWithOwner("org2", "user2", ExternalUserId.Github(2), UNIX_EPOCH).bind()
             }
                 .unwrap2()
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.createAppDraft(context, CreateAppDraftRequest("org2"))
 
@@ -96,7 +118,7 @@ class ConsoleApiImplTest {
     suspend fun `createAppDraft returns ActiveAppDraftLimitExceeded when attempting to create more than 3 app drafts in org`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val request = CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU")
             repeat(3) { consoleApi.createAppDraft(context, request).unwrap() }
 
@@ -109,7 +131,7 @@ class ConsoleApiImplTest {
     @Test
     suspend fun `createAppDraftListingText returns Unauthenticated for unauthenticated request`() {
         withMigratedDataStore { dataStore ->
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.createAppDraftListingText(
                 CallContext(None),
@@ -130,7 +152,7 @@ class ConsoleApiImplTest {
                 externalUserId = ExternalUserId.Github(2),
                 idGenerator = idGenerator,
             )
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val otherOrganizationId = consoleApi
                 .getMyOrganization(otherContext)
                 .unwrap()
@@ -153,7 +175,7 @@ class ConsoleApiImplTest {
     suspend fun `createAppDraftListingText returns AppDraftListingTextAlreadyExists when app draft already has listing text`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val appDraftId = consoleApi
                 .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
                 .unwrap()
@@ -170,7 +192,7 @@ class ConsoleApiImplTest {
     @Test
     suspend fun `deleteAppDraft returns Unauthenticated for unauthenticated request`() {
         withMigratedDataStore { dataStore ->
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.deleteAppDraft(
                 CallContext(None),
@@ -190,7 +212,7 @@ class ConsoleApiImplTest {
                 tx.createAppDraft("draft2", "org2", UNIX_EPOCH).bind()
             }
                 .unwrap2()
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.deleteAppDraft(context, DeleteAppDraftRequest("draft2"))
 
@@ -202,7 +224,7 @@ class ConsoleApiImplTest {
     suspend fun `deleteAppDraft deletes app draft for authorized request`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val organizationId = "org_1uMy9o9BqyoxomLjIEbctU"
             val appDraftId = consoleApi
                 .createAppDraft(context, CreateAppDraftRequest(organizationId))
@@ -222,7 +244,7 @@ class ConsoleApiImplTest {
     @Test
     suspend fun `getAppDraftDetails returns Unauthenticated for unauthenticated request`() {
         withMigratedDataStore { dataStore ->
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.getAppDraftDetails(
                 CallContext(None),
@@ -243,7 +265,7 @@ class ConsoleApiImplTest {
                 externalUserId = ExternalUserId.Github(2),
                 idGenerator = idGenerator,
             )
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val otherOrganizationId = consoleApi
                 .getMyOrganization(otherContext)
                 .unwrap()
@@ -266,7 +288,7 @@ class ConsoleApiImplTest {
     suspend fun `getAppDraftDetails returns no listing text for app draft without listing text`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val appDraftId = consoleApi
                 .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
                 .unwrap()
@@ -285,7 +307,7 @@ class ConsoleApiImplTest {
     suspend fun `getAppDraftDetails returns listing text for app draft with listing text`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val appDraftId = consoleApi
                 .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
                 .unwrap()
@@ -313,7 +335,7 @@ class ConsoleApiImplTest {
     @Test
     suspend fun `getMyOrganization returns Unauthenticated when not given a session ID`() {
         withMigratedDataStore { dataStore ->
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.getMyOrganization(CallContext(None))
 
@@ -324,7 +346,7 @@ class ConsoleApiImplTest {
     @Test
     suspend fun `getMyOrganization returns Unauthenticated when session does not exist`() {
         withMigratedDataStore { dataStore ->
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.getMyOrganization(CallContext(Some("session1")))
 
@@ -339,6 +361,7 @@ class ConsoleApiImplTest {
             val context = signIn(dataStore, timestampSource = FixedTimestampSource(signInTime))
             val consoleApi = makeConsoleApi(
                 dataStore = dataStore,
+                blobStorage = blobStorage,
                 timestampSource = FixedTimestampSource(signInTime.plusDays(2)),
             )
 
@@ -352,7 +375,7 @@ class ConsoleApiImplTest {
     suspend fun `getMyOrganization returns user's organization when authenticated`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.getMyOrganization(context)
 
@@ -371,7 +394,7 @@ class ConsoleApiImplTest {
                 tx.createOrgWithOwner("org2", "user2", ExternalUserId.Github(2), UNIX_EPOCH).bind()
             }
                 .unwrap2()
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.getOrganization(context, GetOrganizationRequest("org2"))
 
@@ -383,7 +406,7 @@ class ConsoleApiImplTest {
     suspend fun `getOrganization returns organization for authorized request`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.getOrganization(
                 context,
@@ -409,7 +432,7 @@ class ConsoleApiImplTest {
     suspend fun `getOrganization returns organization's accurate active app draft count`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val organizationId = "org_1uMy9o9BqyoxomLjIEbctU"
             repeat(2) {
                 consoleApi.createAppDraft(context, CreateAppDraftRequest(organizationId)).unwrap()
@@ -427,7 +450,7 @@ class ConsoleApiImplTest {
     @Test
     suspend fun `getSelf returns Unauthenticated for unauthenticated request`() {
         withMigratedDataStore { dataStore ->
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.getSelf(CallContext(None))
 
@@ -443,7 +466,7 @@ class ConsoleApiImplTest {
                 tx.createOrgWithOwner("org2", "user2", ExternalUserId.Github(2), UNIX_EPOCH).bind()
             }
                 .unwrap2()
-            val consoleApi = makeConsoleApi(dataStore, admin = ExternalUserId.Github(2))
+            val consoleApi = makeConsoleApi(dataStore, blobStorage, admin = ExternalUserId.Github(2))
 
             val response = consoleApi.getSelf(context)
 
@@ -458,7 +481,7 @@ class ConsoleApiImplTest {
     suspend fun `getSelf returns user with reviewer and publisher roles when user is the admin`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.getSelf(context)
 
@@ -477,7 +500,7 @@ class ConsoleApiImplTest {
     @Test
     suspend fun `listAppDraftSummaries returns Unauthenticated for unauthenticated request`() {
         withMigratedDataStore { dataStore ->
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.listAppDraftSummaries(
                 CallContext(None),
@@ -498,7 +521,7 @@ class ConsoleApiImplTest {
                 externalUserId = ExternalUserId.Github(2),
                 idGenerator = idGenerator,
             )
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val otherOrganizationId = consoleApi
                 .getMyOrganization(otherContext)
                 .unwrap()
@@ -520,7 +543,7 @@ class ConsoleApiImplTest {
     ) {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.listAppDraftSummaries(
                 context,
@@ -532,10 +555,34 @@ class ConsoleApiImplTest {
     }
 
     @Test
+    suspend fun `listAppDraftSummaries returns icon URI of app draft with icon`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val organizationId = "org_1uMy9o9BqyoxomLjIEbctU"
+            val appDraftId = consoleApi
+                .createAppDraft(context, CreateAppDraftRequest(organizationId))
+                .unwrap()
+                .appDraftId
+            val png = pngImage()
+            setIcon(dataStore, blobStorage, consoleApi, context, appDraftId, tempDir, png)
+
+            val response = consoleApi.listAppDraftSummaries(
+                context,
+                ListAppDraftSummariesRequest(organizationId, None, None),
+            )
+            val iconUri = response.unwrap().appDraftSummaries.single().iconUri
+            val [_, icon] = httpGet(iconUri.unwrap())
+
+            assertEquals(png, icon)
+        }
+    }
+
+    @Test
     suspend fun `listAppDraftSummaries returns next page token when page is full`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val organizationId = "org_1uMy9o9BqyoxomLjIEbctU"
             consoleApi.createAppDraft(context, CreateAppDraftRequest(organizationId)).unwrap()
 
@@ -556,7 +603,7 @@ class ConsoleApiImplTest {
     suspend fun `listAppDraftSummaries returns next page when given valid page token`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val organizationId = "org_1uMy9o9BqyoxomLjIEbctU"
             val appDraftIds = List(3) {
                 consoleApi
@@ -594,7 +641,7 @@ class ConsoleApiImplTest {
     @Test
     suspend fun `updateAppDraftListingText returns Unauthenticated for unauthenticated request`() {
         withMigratedDataStore { dataStore ->
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
 
             val response = consoleApi.updateAppDraftListingText(
                 CallContext(None),
@@ -615,7 +662,7 @@ class ConsoleApiImplTest {
                 externalUserId = ExternalUserId.Github(2),
                 idGenerator = idGenerator,
             )
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val otherOrganizationId = consoleApi
                 .getMyOrganization(otherContext)
                 .unwrap()
@@ -645,7 +692,7 @@ class ConsoleApiImplTest {
     suspend fun `updateAppDraftListingText returns EtagMismatch when etag is not current`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val appDraftId = consoleApi
                 .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
                 .unwrap()
@@ -682,7 +729,7 @@ class ConsoleApiImplTest {
     suspend fun `updateAppDraftListingText returns EtagMismatch for app draft without listing text`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val appDraftId = consoleApi
                 .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
                 .unwrap()
@@ -701,7 +748,7 @@ class ConsoleApiImplTest {
     suspend fun `updateAppDraftListingText updates listing text for authorized request with current etag`() {
         withMigratedDataStore { dataStore ->
             val context = signIn(dataStore)
-            val consoleApi = makeConsoleApi(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
             val appDraftId = consoleApi
                 .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
                 .unwrap()
@@ -734,7 +781,109 @@ class ConsoleApiImplTest {
         }
     }
 
+
+    @Test
+    suspend fun `uploadAppDraftIcon returns Unauthenticated for unauthenticated request`() {
+        withMigratedDataStore { dataStore ->
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+
+            val response = consoleApi.uploadAppDraftIcon(
+                CallContext(None),
+                UploadAppDraftIconRequest("draft1"),
+            )
+
+            assertInstanceOf<UnauthenticatedError>(response.unwrapErr())
+        }
+    }
+
+    @Test
+    suspend fun `uploadAppDraftIcon returns InsufficientPermission for unauthorized request`() {
+        withMigratedDataStore { dataStore ->
+            val idGenerator = IdGenerator(DeterministicRandomSource())
+            val context = signIn(dataStore, idGenerator = idGenerator)
+            val otherContext = signIn(
+                dataStore = dataStore,
+                externalUserId = ExternalUserId.Github(2),
+                idGenerator = idGenerator,
+            )
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val otherOrganizationId = consoleApi
+                .getMyOrganization(otherContext)
+                .unwrap()
+                .organizationId
+            val otherAppDraftId = consoleApi
+                .createAppDraft(otherContext, CreateAppDraftRequest(otherOrganizationId))
+                .unwrap()
+                .appDraftId
+
+            val response =
+                consoleApi.uploadAppDraftIcon(context, UploadAppDraftIconRequest(otherAppDraftId))
+
+            assertInstanceOf<InsufficientPermissionError>(response.unwrapErr())
+        }
+    }
+
+    @Test
+    suspend fun `uploadAppDraftIcon returns AppDraftIconAlreadyExists when app draft already has icon`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val appDraftId = consoleApi
+                .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                .unwrap()
+                .appDraftId
+            val png = pngImage()
+            setIcon(dataStore, blobStorage, consoleApi, context, appDraftId, tempDir, png)
+
+            val response =
+                consoleApi.uploadAppDraftIcon(context, UploadAppDraftIconRequest(appDraftId))
+
+            assertInstanceOf<AppDraftIconAlreadyExistsError>(response.unwrapErr())
+        }
+    }
+
+    @Test
+    suspend fun `uploadAppDraftIcon returns upload URI accepting icon upload with upload headers`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val appDraftId = consoleApi
+                .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                .unwrap()
+                .appDraftId
+
+            (val uploadUri, val uploadHeaders) = consoleApi
+                .uploadAppDraftIcon(context, UploadAppDraftIconRequest(appDraftId))
+                .unwrap()
+            val status = httpPut(uploadUri, pngImage(), uploadHeaders)
+
+            assertEquals(HttpURLConnection.HTTP_OK, status)
+        }
+    }
+
+    @Test
+    suspend fun `uploadAppDraftIcon returns upload URI rejecting upload larger than 1 MiB`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val appDraftId = consoleApi
+                .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                .unwrap()
+                .appDraftId
+
+            (val uploadUri, val uploadHeaders) = consoleApi
+                .uploadAppDraftIcon(context, UploadAppDraftIconRequest(appDraftId))
+                .unwrap()
+            val status = httpPut(uploadUri, Bytes(ByteArray(1_048_577)), uploadHeaders)
+
+            assertTrue(status in CLIENT_ERROR_STATUSES, "unexpected status $status")
+        }
+    }
+
     private companion object {
+        private const val ICON_UPLOAD_BUCKET_NAME = "icon-uploads"
+        private const val PRIVATE_BUCKET_NAME = "private"
+
         private val vertx = Vertx.vertx()
         private val APP_NAME = AppName.fromString("SecureChat").unwrap()
         private val SHORT_DESCRIPTION = AppShortDescription.fromString("Secure texting").unwrap()
@@ -798,6 +947,31 @@ class ConsoleApiImplTest {
             vertx.close().await()
         }
 
+        /**
+         * Uploads an icon for an app draft and processes it, making it the app draft's icon.
+         */
+        private suspend fun setIcon(
+            dataStore: DataStore,
+            blobStorage: LocalBlobStorage,
+            consoleApi: ConsoleApi,
+            context: CallContext,
+            appDraftId: String,
+            tempDirectory: Path,
+            png: Bytes,
+        ) {
+            (val uploadUri, val uploadHeaders) = consoleApi
+                .uploadAppDraftIcon(context, UploadAppDraftIconRequest(appDraftId))
+                .unwrap()
+            httpPut(uploadUri, png, uploadHeaders)
+            UploadEventProcessorImpl(
+                dataStore = dataStore,
+                blobStorage = blobStorage,
+                tempFileFactory = TempFileFactory(tempDirectory),
+            )
+                .processAppDraftIconUpload(blobStorage.uploadEvents.receive())
+                .unwrap()
+        }
+
         private suspend fun withMigratedDataStore(block: suspend (DataStore) -> Unit) {
             val dataStore = MemoryDataStore(vertx)
             try {
@@ -810,14 +984,18 @@ class ConsoleApiImplTest {
 
         private fun makeConsoleApi(
             dataStore: DataStore,
+            blobStorage: BlobStorage,
             timestampSource: TimestampSource = FixedTimestampSource(),
             admin: ExternalUserId = ExternalUserId.Github(1),
         ): ConsoleApi {
             return ConsoleApiImpl(
                 dataStore = dataStore,
+                blobStorage = blobStorage,
                 idGenerator = IdGenerator(DeterministicRandomSource()),
                 timestampSource = timestampSource,
                 adminExternalUserId = admin,
+                appDraftIconUploadBucketName = ICON_UPLOAD_BUCKET_NAME,
+                privateBucketName = PRIVATE_BUCKET_NAME,
             )
         }
 

@@ -14,6 +14,7 @@ import app.accrescent.server.domain.authn.ExternalUserId
 import app.accrescent.server.domain.config.ApplicationConfig
 import app.accrescent.server.domain.config.AuthnConfig
 import app.accrescent.server.domain.config.AuthzConfig
+import app.accrescent.server.domain.config.BlobStorageConfig
 import app.accrescent.server.domain.config.CloudSqlAuthn
 import app.accrescent.server.domain.config.DataStoreConfig
 import app.accrescent.server.domain.config.GithubAuthnConfig
@@ -23,6 +24,7 @@ import app.accrescent.server.domain.config.ServerConfig
 import app.accrescent.server.domain.config.SessionConfig
 import app.accrescent.server.domain.config.SessionLifetime
 import app.accrescent.server.domain.config.ShutdownTimeout
+import app.accrescent.server.domain.config.TempFilesConfig
 import app.accrescent.server.domain.ports.driven.cfgloader.ConfigLoadError
 import app.accrescent.server.domain.ports.driven.cfgloader.ConfigLoader
 import app.accrescent.server.domain.ports.driven.secretvault.SecretVault
@@ -41,6 +43,7 @@ import io.smallrye.config.SmallRyeConfig
 import io.smallrye.config.SmallRyeConfigBuilder
 import org.eclipse.microprofile.config.spi.Converter
 import java.net.InetAddress
+import java.nio.file.Path
 
 private const val SERVER_ADDRESS_PROPERTY = "server.address"
 private const val SERVER_PORT_PROPERTY = "server.port"
@@ -58,6 +61,13 @@ private const val DATASTORE_USER_PROPERTY = "datastore.user"
 private const val DATASTORE_PASSWORD_PROPERTY = "datastore.password"
 private const val DATASTORE_CLOUD_SQL_INSTANCE_PROPERTY = "datastore.cloud-sql.instance"
 private const val DATASTORE_CLOUD_SQL_IAM_AUTHN_PROPERTY = "datastore.cloud-sql.iam-authn"
+private const val BLOBSTORAGE_BACKEND_PROPERTY = "blobstorage.backend"
+private const val BLOBSTORAGE_APP_DRAFT_ICON_UPLOADS_BUCKET_PROPERTY =
+    "blobstorage.app-draft-icon-uploads.bucket"
+private const val BLOBSTORAGE_APP_DRAFT_ICON_UPLOADS_PUB_SUB_SUBSCRIPTION_PROPERTY =
+    "blobstorage.app-draft-icon-uploads.pub-sub-subscription"
+private const val BLOBSTORAGE_PRIVATE_BUCKET_PROPERTY = "blobstorage.private-bucket"
+private const val TEMPFILES_DIRECTORY_PROPERTY = "tempfiles.directory"
 
 private const val DEFAULT_DATASTORE_CLOUD_SQL_IAM_AUTHN = false
 
@@ -138,6 +148,10 @@ class SmallRyeConfigLoader(private val secretVaults: Map<String, SecretVault>) :
                 ),
             ),
             dataStore = loadDataStoreConfig(config),
+            blobStorage = loadBlobStorageConfig(config),
+            tempFiles = TempFilesConfig(
+                directory = loadProperty(config, TEMPFILES_DIRECTORY_PROPERTY, PATH_CONVERTER),
+            ),
         )
     }
 
@@ -261,6 +275,51 @@ class SmallRyeConfigLoader(private val secretVaults: Map<String, SecretVault>) :
         )
     }
 
+    /**
+     * Loads the blob storage configuration.
+     *
+     * Only the properties of the backend selected by [BLOBSTORAGE_BACKEND_PROPERTY] are loaded. The
+     * properties of other backends must not be set.
+     */
+    context(_: Raise<ConfigLoadError>)
+    private fun loadBlobStorageConfig(config: SmallRyeConfig): BlobStorageConfig {
+        return when (val backend = loadProperty(
+            config,
+            BLOBSTORAGE_BACKEND_PROPERTY,
+            BLOBSTORAGE_BACKEND_CONVERTER,
+        )) {
+            BlobStorageBackend.LOCAL -> {
+                for (name in BLOBSTORAGE_GCS_PROPERTIES) {
+                    ensureUnset(
+                        config,
+                        name,
+                        BLOBSTORAGE_BACKEND_PROPERTY,
+                        Some(backend.propertyValue),
+                    )
+                }
+                BlobStorageConfig.Local
+            }
+
+            BlobStorageBackend.GCS -> BlobStorageConfig.Gcs(
+                appDraftIconUploadBucket = loadProperty(
+                    config,
+                    BLOBSTORAGE_APP_DRAFT_ICON_UPLOADS_BUCKET_PROPERTY,
+                    NON_EMPTY_STRING_CONVERTER,
+                ),
+                appDraftIconUploadSubscription = loadProperty(
+                    config,
+                    BLOBSTORAGE_APP_DRAFT_ICON_UPLOADS_PUB_SUB_SUBSCRIPTION_PROPERTY,
+                    NON_EMPTY_STRING_CONVERTER,
+                ),
+                privateBucket = loadProperty(
+                    config,
+                    BLOBSTORAGE_PRIVATE_BUCKET_PROPERTY,
+                    NON_EMPTY_STRING_CONVERTER,
+                ),
+            )
+        }
+    }
+
     context(raise: Raise<ConfigLoadError>)
     private fun <T> loadProperty(config: SmallRyeConfig, name: String, converter: Converter<T>): T {
         return try {
@@ -314,6 +373,12 @@ class SmallRyeConfigLoader(private val secretVaults: Map<String, SecretVault>) :
             DATASTORE_CLOUD_SQL_IAM_AUTHN_PROPERTY,
         )
 
+        private val BLOBSTORAGE_GCS_PROPERTIES = listOf(
+            BLOBSTORAGE_APP_DRAFT_ICON_UPLOADS_BUCKET_PROPERTY,
+            BLOBSTORAGE_APP_DRAFT_ICON_UPLOADS_PUB_SUB_SUBSCRIPTION_PROPERTY,
+            BLOBSTORAGE_PRIVATE_BUCKET_PROPERTY,
+        )
+
         private val INET_ADDRESS_LITERAL_CONVERTER =
             Converters.newEmptyValueConverter { InetAddress.ofLiteral(it) }
         private val TCP_PORT_CONVERTER = Converters.newEmptyValueConverter { value ->
@@ -354,6 +419,7 @@ class SmallRyeConfigLoader(private val secretVaults: Map<String, SecretVault>) :
                 .getOrNull()
                 ?: throw IllegalArgumentException("value must not be empty")
         }
+        private val PATH_CONVERTER = Converters.newEmptyValueConverter(Path::of)
         private val HTTP_URI_CONVERTER = Converters.newEmptyValueConverter { value ->
             HttpUri.fromString(value)
                 .getOrNull()
@@ -367,6 +433,14 @@ class SmallRyeConfigLoader(private val secretVaults: Map<String, SecretVault>) :
                                 DataStoreBackend.entries.joinToString { "\"${it.propertyValue}\"" }
                     )
             }
+        private val BLOBSTORAGE_BACKEND_CONVERTER: Converter<BlobStorageBackend> =
+            Converters.newEmptyValueConverter { value ->
+                BlobStorageBackend.entries.find { it.propertyValue == value }
+                    ?: throw IllegalArgumentException(
+                        "\"$value\" is not one of " +
+                                BlobStorageBackend.entries.joinToString { "\"${it.propertyValue}\"" }
+                    )
+            }
     }
 }
 
@@ -378,6 +452,16 @@ class SmallRyeConfigLoader(private val secretVaults: Map<String, SecretVault>) :
 private enum class DataStoreBackend(val propertyValue: String) {
     MEMORY("memory"),
     POSTGRESQL("postgresql"),
+}
+
+/**
+ * A blob storage backend selectable via configuration.
+ *
+ * @property propertyValue the config property value which maps to this backend.
+ */
+private enum class BlobStorageBackend(val propertyValue: String) {
+    GCS("gcs"),
+    LOCAL("local"),
 }
 
 /**

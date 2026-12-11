@@ -42,6 +42,7 @@ class IdGenerator(private val randomSource: RandomSource) {
         val prefix = when (type) {
             IdType.APP -> "app"
             IdType.APP_DRAFT -> "ad"
+            IdType.APP_DRAFT_ICON_UPLOAD -> "adiu"
             IdType.APP_DRAFT_LISTING -> "adl"
             IdType.APP_PACKAGE -> "pkg"
             IdType.BLOB_OBJECT_KEY -> "obj"

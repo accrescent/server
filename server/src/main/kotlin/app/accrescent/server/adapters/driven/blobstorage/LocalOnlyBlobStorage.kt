@@ -10,7 +10,7 @@ import app.accrescent.server.domain.ports.driven.blobstorage.BlobStorageBackend
 import app.accrescent.server.domain.ports.driven.blobstorage.BlobStorageError
 import app.accrescent.server.domain.ports.driven.blobstorage.BlobStorageResult
 import app.accrescent.server.domain.ports.driven.blobstorage.UploadType
-import app.accrescent.server.domain.ports.driven.blobstorage.UriLifetime
+import app.accrescent.server.domain.ports.driven.blobstorage2.UriLifetime
 import app.accrescent.server.domain.uri.HttpUri
 import arrow.core.raise.context.bind
 import arrow.core.raise.context.either

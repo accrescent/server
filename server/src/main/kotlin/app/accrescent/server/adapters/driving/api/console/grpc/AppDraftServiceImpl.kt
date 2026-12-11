@@ -14,6 +14,7 @@ import build.buf.gen.accrescent.console.v1.DeleteAppDraftResponse
 import build.buf.gen.accrescent.console.v1.GetAppDraftDetailsRequest
 import build.buf.gen.accrescent.console.v1.ListAppDraftSummariesRequest
 import build.buf.gen.accrescent.console.v1.UpdateAppDraftListingTextRequest
+import build.buf.gen.accrescent.console.v1.UploadAppDraftIconRequest
 import build.buf.gen.accrescent.console.v1.deleteAppDraftResponse
 import io.grpc.protobuf.StatusProto
 import kotlin.coroutines.CoroutineContext
@@ -22,6 +23,7 @@ import build.buf.gen.accrescent.console.v1.CreateAppDraftResponse as CreateAppDr
 import build.buf.gen.accrescent.console.v1.GetAppDraftDetailsResponse as GetAppDraftDetailsResponseProto
 import build.buf.gen.accrescent.console.v1.ListAppDraftSummariesResponse as ListAppDraftSummariesResponseProto
 import build.buf.gen.accrescent.console.v1.UpdateAppDraftListingTextResponse as UpdateAppDraftListingTextResponseProto
+import build.buf.gen.accrescent.console.v1.UploadAppDraftIconResponse as UploadAppDraftIconResponseProto
 
 /**
  * gRPC implementation of the console API's `AppDraftService`.
@@ -97,6 +99,17 @@ class AppDraftServiceImpl(
         val context = CallContextInterceptor.CALL_CONTEXT_KEY.get()
 
         return consoleApi.updateAppDraftListingText(context, toDomain(request))
+            .mapLeft(::toStatus)
+            .getOrElse { throw StatusProto.toStatusRuntimeException(it) }
+            .let(::toProto)
+    }
+
+    override suspend fun uploadAppDraftIcon(
+        request: UploadAppDraftIconRequest,
+    ): UploadAppDraftIconResponseProto {
+        val context = CallContextInterceptor.CALL_CONTEXT_KEY.get()
+
+        return consoleApi.uploadAppDraftIcon(context, toDomain(request))
             .mapLeft(::toStatus)
             .getOrElse { throw StatusProto.toStatusRuntimeException(it) }
             .let(::toProto)

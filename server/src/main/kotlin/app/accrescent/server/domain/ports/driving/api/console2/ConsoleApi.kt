@@ -104,4 +104,15 @@ interface ConsoleApi {
         context: CallContext,
         request: UpdateAppDraftListingTextRequest,
     ): Either<UpdateAppDraftListingTextError, UpdateAppDraftListingTextResponse>
+
+    /**
+     * Creates an icon upload for an app draft which has no icon.
+     *
+     * @param context the context for this call.
+     * @param request the request parameters.
+     */
+    suspend fun uploadAppDraftIcon(
+        context: CallContext,
+        request: UploadAppDraftIconRequest,
+    ): Either<UploadAppDraftIconError, UploadAppDraftIconResponse>
 }

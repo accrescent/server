@@ -104,3 +104,14 @@ class UnexpectedColumnType(columnIndex: Int, expected: KClass<*>, actual: KClass
 class UnexpectedNullColumn(columnIndex: Int) : Error() {
     override val message = "expected column $columnIndex to be non-null, but it was null"
 }
+
+/**
+ * A row value was not a known blob service.
+ *
+ * @param columnIndex the index of the column the value was fetched from.
+ * @param value the value fetched from the database.
+ */
+class UnknownBlobService(columnIndex: Int, value: String) : Error() {
+    override val message =
+        "expected column $columnIndex to be a blob service, but it was \"$value\""
+}

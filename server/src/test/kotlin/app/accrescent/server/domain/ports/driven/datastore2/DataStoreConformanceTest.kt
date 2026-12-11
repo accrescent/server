@@ -13,6 +13,8 @@ import app.accrescent.server.core.unwrapErr
 import app.accrescent.server.domain.appstore.AppName
 import app.accrescent.server.domain.appstore.AppShortDescription
 import app.accrescent.server.domain.authn.ExternalUserId
+import app.accrescent.server.domain.blob.BlobLocation
+import app.accrescent.server.domain.blob.BlobService
 import app.accrescent.server.domain.crypto.Sha256Hash
 import arrow.core.None
 import arrow.core.Some
@@ -31,6 +33,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertInstanceOf
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.MethodSource
 
 /**
@@ -221,6 +224,152 @@ abstract class DataStoreConformanceTest {
     }
 
     @Test
+    suspend fun `appDraftHasIcon returns false for app draft without icon`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+            }
+                .unwrap2()
+
+            val hasIcon =
+                dataStore.runInTransaction { tx -> tx.appDraftHasIcon("draft1").bind() }.unwrap2()
+
+            assertFalse(hasIcon)
+        }
+    }
+
+    @Test
+    suspend fun `appDraftHasIcon returns false for non-existent app draft`() {
+        withMigratedDataStore { dataStore ->
+            val hasIcon =
+                dataStore.runInTransaction { tx -> tx.appDraftHasIcon("draft1").bind() }.unwrap2()
+
+            assertFalse(hasIcon)
+        }
+    }
+
+    @Test
+    suspend fun `appDraftHasIcon returns true for app draft whose icon upload succeeded`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx
+                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .bind()
+            }
+                .unwrap2()
+
+            val hasIcon =
+                dataStore.runInTransaction { tx -> tx.appDraftHasIcon("draft1").bind() }.unwrap2()
+
+            assertTrue(hasIcon)
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(AppDraftIconUploadResult::class)
+    suspend fun `completeAppDraftIconUpload succeeds for already completed upload`(
+        firstResult: AppDraftIconUploadResult,
+    ) {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx.completeAppDraftIconUpload("upload1", firstResult).bind()
+            }
+                .unwrap2()
+
+            val result = dataStore.runInTransaction { tx ->
+                tx
+                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .bind()
+            }
+                .unwrap()
+
+            assertEquals(Unit.right(), result)
+        }
+    }
+
+    @Test
+    suspend fun `completeAppDraftIconUpload succeeds for non-existent upload`() {
+        withMigratedDataStore { dataStore ->
+            val result = dataStore.runInTransaction { tx ->
+                tx
+                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .bind()
+            }
+                .unwrap()
+
+            assertEquals(Unit.right(), result)
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(AppDraftIconUploadResult::class)
+    suspend fun `completeAppDraftIconUpload makes upload no longer found as pending`(
+        result: AppDraftIconUploadResult,
+    ) {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            dataStore
+                .runInTransaction { tx -> tx.completeAppDraftIconUpload("upload1", result).bind() }
+                .unwrap2()
+            val upload = dataStore
+                .runInTransaction { tx ->
+                    tx.findPendingAppDraftIconUploadBySource(ICON_UPLOAD_SOURCE).bind()
+                }
+                .unwrap2()
+
+            assertEquals(None, upload)
+        }
+    }
+
+    @Test
+    suspend fun `completeAppDraftIconUpload returns ConsistencyViolation for successful result when app draft already has icon`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx
+                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .bind()
+                tx.deleteAppDraftIconUploadByAppDraftId("draft1").bind()
+                createAppDraftIconUpload(
+                    tx = tx,
+                    uploadId = "upload2",
+                    source = ICON_UPLOAD_SOURCE.copy(objectKey = "source2"),
+                    destinationBlobId = "blob2",
+                    destination = ICON_UPLOAD_DESTINATION.copy(objectKey = "destination2"),
+                )
+                    .bind()
+            }
+                .unwrap2()
+
+            val error = dataStore
+                .runInTransaction { tx ->
+                    tx
+                        .completeAppDraftIconUpload("upload2", AppDraftIconUploadResult.SUCCEEDED)
+                        .bind()
+                }
+                .unwrap()
+                .unwrapErr()
+
+            assertInstanceOf<DataStoreError.ConsistencyViolation>(error)
+        }
+    }
+
+    @Test
     suspend fun `countAppDraftsInOrg returns number of app drafts in organization`() {
         withMigratedDataStore { dataStore ->
             dataStore.runInTransaction { tx ->
@@ -277,6 +426,166 @@ abstract class DataStoreConformanceTest {
             val error = dataStore.runInTransaction { tx ->
                 tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
             }
+                .unwrap()
+                .unwrapErr()
+
+            assertInstanceOf<DataStoreError.ConsistencyViolation>(error)
+        }
+    }
+
+    @Test
+    suspend fun `createAppDraftIconUpload returns ConsistencyViolation if app draft already has icon upload`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            val error = dataStore
+                .runInTransaction { tx ->
+                    createAppDraftIconUpload(
+                        tx = tx,
+                        uploadId = "upload2",
+                        source = ICON_UPLOAD_SOURCE.copy(objectKey = "source2"),
+                        destinationBlobId = "blob2",
+                        destination = ICON_UPLOAD_DESTINATION.copy(objectKey = "destination2"),
+                    )
+                        .bind()
+                }
+                .unwrap()
+                .unwrapErr()
+
+            assertInstanceOf<DataStoreError.ConsistencyViolation>(error)
+        }
+    }
+
+    @Test
+    suspend fun `createAppDraftIconUpload returns ConsistencyViolation if app draft does not exist`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+            }
+                .unwrap2()
+            val error = dataStore
+                .runInTransaction { tx -> createAppDraftIconUpload(tx).bind() }
+                .unwrap()
+                .unwrapErr()
+
+            assertInstanceOf<DataStoreError.ConsistencyViolation>(error)
+        }
+    }
+
+    @Test
+    suspend fun `createAppDraftIconUpload returns ConsistencyViolation if upload with same ID already exists`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                tx.createAppDraft("draft2", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            val error = dataStore
+                .runInTransaction { tx ->
+                    createAppDraftIconUpload(
+                        tx = tx,
+                        appDraftId = "draft2",
+                        source = ICON_UPLOAD_SOURCE.copy(objectKey = "source2"),
+                        destinationBlobId = "blob2",
+                        destination = ICON_UPLOAD_DESTINATION.copy(objectKey = "destination2"),
+                    )
+                        .bind()
+                }
+                .unwrap()
+                .unwrapErr()
+
+            assertInstanceOf<DataStoreError.ConsistencyViolation>(error)
+        }
+    }
+
+    @Test
+    suspend fun `createAppDraftIconUpload returns ConsistencyViolation if blob with same ID already exists`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                tx.createAppDraft("draft2", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            val error = dataStore
+                .runInTransaction { tx ->
+                    createAppDraftIconUpload(
+                        tx = tx,
+                        uploadId = "upload2",
+                        appDraftId = "draft2",
+                        source = ICON_UPLOAD_SOURCE.copy(objectKey = "source2"),
+                        destination = ICON_UPLOAD_DESTINATION.copy(objectKey = "destination2"),
+                    )
+                        .bind()
+                }
+                .unwrap()
+                .unwrapErr()
+
+            assertInstanceOf<DataStoreError.ConsistencyViolation>(error)
+        }
+    }
+
+    @Test
+    suspend fun `createAppDraftIconUpload returns ConsistencyViolation if upload with same source already exists`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                tx.createAppDraft("draft2", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            val error = dataStore
+                .runInTransaction { tx ->
+                    createAppDraftIconUpload(
+                        tx = tx,
+                        uploadId = "upload2",
+                        appDraftId = "draft2",
+                        destinationBlobId = "blob2",
+                        destination = ICON_UPLOAD_DESTINATION.copy(objectKey = "destination2"),
+                    )
+                        .bind()
+                }
+                .unwrap()
+                .unwrapErr()
+
+            assertInstanceOf<DataStoreError.ConsistencyViolation>(error)
+        }
+    }
+
+    @Test
+    suspend fun `createAppDraftIconUpload returns ConsistencyViolation if blob with destination location already exists`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                tx.createAppDraft("draft2", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            val error = dataStore
+                .runInTransaction { tx ->
+                    createAppDraftIconUpload(
+                        tx = tx,
+                        uploadId = "upload2",
+                        appDraftId = "draft2",
+                        source = ICON_UPLOAD_SOURCE.copy(objectKey = "source2"),
+                        destinationBlobId = "blob2",
+                    )
+                        .bind()
+                }
                 .unwrap()
                 .unwrapErr()
 
@@ -543,6 +852,59 @@ abstract class DataStoreConformanceTest {
     }
 
     @Test
+    suspend fun `deleteAppDraft deletes app draft with pending icon upload`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            dataStore
+                .runInTransaction { tx -> tx.deleteAppDraft("draft1").bind() }
+                .unwrap2()
+            val [count, upload] = dataStore
+                .runInTransaction { tx ->
+                    tx.countAppDraftsInOrg("org1").bind() to
+                            tx.findPendingAppDraftIconUploadBySource(ICON_UPLOAD_SOURCE).bind()
+                }
+                .unwrap2()
+
+            assertEquals(NonNegativeInt.MIN_VALUE to None, count to upload)
+        }
+    }
+
+    @Test
+    suspend fun `deleteAppDraft deletes app draft with icon`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx
+                    .completeAppDraftIconUpload(
+                        "upload1",
+                        AppDraftIconUploadResult.SUCCEEDED,
+                    )
+                    .bind()
+            }
+                .unwrap2()
+
+            dataStore
+                .runInTransaction { tx -> tx.deleteAppDraft("draft1").bind() }
+                .unwrap2()
+            val [count, hasIcon] = dataStore
+                .runInTransaction { tx ->
+                    tx.countAppDraftsInOrg("org1").bind() to tx.appDraftHasIcon("draft1").bind()
+                }
+                .unwrap2()
+
+            assertEquals(NonNegativeInt.MIN_VALUE to false, count to hasIcon)
+        }
+    }
+
+    @Test
     suspend fun `deleteAppDraft returns EntityNotFound for non-existent app draft`() {
         withMigratedDataStore { dataStore ->
             val error = dataStore.runInTransaction { tx -> tx.deleteAppDraft("draft1").bind() }
@@ -550,6 +912,46 @@ abstract class DataStoreConformanceTest {
                 .unwrapErr()
 
             assertInstanceOf<DataStoreError.EntityNotFound>(error)
+        }
+    }
+
+    @Test
+    suspend fun `deleteAppDraftIconUploadByAppDraftId deletes pending icon upload`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            dataStore
+                .runInTransaction { tx -> tx.deleteAppDraftIconUploadByAppDraftId("draft1").bind() }
+                .unwrap2()
+            val upload = dataStore
+                .runInTransaction { tx ->
+                    tx.findPendingAppDraftIconUploadBySource(ICON_UPLOAD_SOURCE).bind()
+                }
+                .unwrap2()
+
+            assertEquals(None, upload)
+        }
+    }
+
+    @Test
+    suspend fun `deleteAppDraftIconUploadByAppDraftId succeeds for app draft without icon upload`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+            }
+                .unwrap2()
+
+            val result = dataStore
+                .runInTransaction { tx -> tx.deleteAppDraftIconUploadByAppDraftId("draft1").bind() }
+                .unwrap()
+
+            assertEquals(Unit.right(), result)
         }
     }
 
@@ -665,6 +1067,220 @@ abstract class DataStoreConformanceTest {
     }
 
     @Test
+    suspend fun `findPendingAppDraftIconUploadBySource returns pending upload with given source`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            val upload = dataStore
+                .runInTransaction { tx ->
+                    tx.findPendingAppDraftIconUploadBySource(ICON_UPLOAD_SOURCE).bind()
+                }
+                .unwrap2()
+
+            assertEquals(
+                Some(PendingAppDraftIconUploadView("upload1", ICON_UPLOAD_DESTINATION)),
+                upload,
+            )
+        }
+    }
+
+    @Test
+    suspend fun `findPendingAppDraftIconUploadBySource returns None for non-existent source`() {
+        withMigratedDataStore { dataStore ->
+            val upload = dataStore
+                .runInTransaction { tx ->
+                    tx.findPendingAppDraftIconUploadBySource(ICON_UPLOAD_SOURCE).bind()
+                }
+                .unwrap2()
+
+            assertEquals(None, upload)
+        }
+    }
+
+    @Test
+    suspend fun `findUnreferencedBlobLocations excludes location of existing blob`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            val unreferenced = dataStore
+                .runInTransaction { tx ->
+                    tx.findUnreferencedBlobLocations(listOf(ICON_UPLOAD_DESTINATION)).bind()
+                }
+                .unwrap2()
+
+            assertEquals(emptySet<BlobLocation>(), unreferenced)
+        }
+    }
+
+    @Test
+    suspend fun `findUnreferencedBlobLocations includes location of blob of deleted icon upload`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx.deleteAppDraftIconUploadByAppDraftId("draft1").bind()
+            }
+                .unwrap2()
+
+            val unreferenced = dataStore
+                .runInTransaction { tx ->
+                    tx.findUnreferencedBlobLocations(listOf(ICON_UPLOAD_DESTINATION)).bind()
+                }
+                .unwrap2()
+
+            assertEquals(setOf(ICON_UPLOAD_DESTINATION), unreferenced)
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+        AppDraftIconUploadResult::class,
+        names = ["SUCCEEDED"],
+        mode = EnumSource.Mode.EXCLUDE,
+    )
+    suspend fun `findUnreferencedBlobLocations includes location of blob of unsuccessful icon upload`(
+        result: AppDraftIconUploadResult,
+    ) {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx.completeAppDraftIconUpload("upload1", result).bind()
+            }
+                .unwrap2()
+
+            val unreferenced = dataStore
+                .runInTransaction { tx ->
+                    tx.findUnreferencedBlobLocations(listOf(ICON_UPLOAD_DESTINATION)).bind()
+                }
+                .unwrap2()
+
+            assertEquals(setOf(ICON_UPLOAD_DESTINATION), unreferenced)
+        }
+    }
+
+    @Test
+    suspend fun `findUnreferencedBlobLocations includes location of blob of deleted app draft's icon upload`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx.deleteAppDraft("draft1").bind()
+            }
+                .unwrap2()
+
+            val unreferenced = dataStore
+                .runInTransaction { tx ->
+                    tx.findUnreferencedBlobLocations(listOf(ICON_UPLOAD_DESTINATION)).bind()
+                }
+                .unwrap2()
+
+            assertEquals(setOf(ICON_UPLOAD_DESTINATION), unreferenced)
+        }
+    }
+
+    @Test
+    suspend fun `findUnreferencedBlobLocations includes location of blob of deleted app draft's icon`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx.completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED).bind()
+                tx.deleteAppDraft("draft1").bind()
+            }
+                .unwrap2()
+
+            val unreferenced = dataStore
+                .runInTransaction { tx ->
+                    tx.findUnreferencedBlobLocations(listOf(ICON_UPLOAD_DESTINATION)).bind()
+                }
+                .unwrap2()
+
+            assertEquals(setOf(ICON_UPLOAD_DESTINATION), unreferenced)
+        }
+    }
+
+    @Test
+    suspend fun `findUnreferencedBlobLocations includes location not referenced by any blob`() {
+        withMigratedDataStore { dataStore ->
+            val unreferenced = dataStore
+                .runInTransaction { tx ->
+                    tx.findUnreferencedBlobLocations(listOf(ICON_UPLOAD_DESTINATION)).bind()
+                }
+                .unwrap2()
+
+            assertEquals(setOf(ICON_UPLOAD_DESTINATION), unreferenced)
+        }
+    }
+
+    @Test
+    suspend fun `findUnreferencedBlobLocations returns exactly the unreferenced locations`() {
+        withMigratedDataStore { dataStore ->
+            val otherDestination = ICON_UPLOAD_DESTINATION.copy(objectKey = "destination2")
+            val nonexistent = ICON_UPLOAD_DESTINATION.copy(objectKey = "nonexistent")
+            val otherBucket = ICON_UPLOAD_DESTINATION.copy(bucketName = "other")
+            val otherService = ICON_UPLOAD_DESTINATION.copy(service = BlobService.GCS)
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                tx.createAppDraft("draft2", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                createAppDraftIconUpload(
+                    tx = tx,
+                    uploadId = "upload2",
+                    appDraftId = "draft2",
+                    source = ICON_UPLOAD_SOURCE.copy(objectKey = "source2"),
+                    destinationBlobId = "blob2",
+                    destination = otherDestination,
+                )
+                    .bind()
+            }
+                .unwrap2()
+
+            val unreferenced = dataStore.runInTransaction { tx ->
+                tx.findUnreferencedBlobLocations(
+                    listOf(
+                        ICON_UPLOAD_DESTINATION,
+                        nonexistent,
+                        otherBucket,
+                        otherDestination,
+                        otherService,
+                    ),
+                )
+                    .bind()
+            }
+                .unwrap2()
+
+            assertEquals(setOf(nonexistent, otherBucket, otherService), unreferenced)
+        }
+    }
+
+    @Test
+    suspend fun `findUnreferencedBlobLocations returns empty set for no locations`() {
+        withMigratedDataStore { dataStore ->
+            val unreferenced = dataStore
+                .runInTransaction { tx -> tx.findUnreferencedBlobLocations(emptyList()).bind() }
+                .unwrap2()
+
+            assertEquals(emptySet<BlobLocation>(), unreferenced)
+        }
+    }
+
+    @Test
     suspend fun `findUserIdByActiveSessionIdHash returns ID of user associated with given session ID hash`() {
         withMigratedDataStore { dataStore ->
             val idHash = Sha256Hash.hash("session1".toByteArray())
@@ -770,6 +1386,41 @@ abstract class DataStoreConformanceTest {
     }
 
     @Test
+    suspend fun `listAppDraftSummaryApiViewsInOrg includes icon location of app draft with icon`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx
+                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .bind()
+            }
+                .unwrap2()
+
+            val appDraftSummaries = dataStore
+                .runInTransaction { tx ->
+                    tx
+                        .listAppDraftSummaryApiViewsInOrg("org1", PositiveInt.new(1).unwrap(), None)
+                        .bind()
+                }
+                .unwrap2()
+
+            assertEquals(
+                listOf(
+                    AppDraftSummaryApiView(
+                        id = "draft1",
+                        name = None,
+                        iconLocation = Some(ICON_UPLOAD_DESTINATION),
+                        createTime = UNIX_EPOCH,
+                    ),
+                ),
+                appDraftSummaries,
+            )
+        }
+    }
+
+    @Test
     suspend fun `listAppDraftSummaryApiViewsInOrg lists app draft summaries in org from newest to oldest tied by ID`() {
         withMigratedDataStore { dataStore ->
             dataStore.runInTransaction { tx ->
@@ -792,9 +1443,9 @@ abstract class DataStoreConformanceTest {
 
             assertEquals(
                 listOf(
-                    AppDraftSummaryApiView("draft3", None, UNIX_EPOCH.plusSeconds(1)),
-                    AppDraftSummaryApiView("draft2", None, UNIX_EPOCH.plusSeconds(1)),
-                    AppDraftSummaryApiView("draft1", None, UNIX_EPOCH),
+                    AppDraftSummaryApiView("draft3", None, None, UNIX_EPOCH.plusSeconds(1)),
+                    AppDraftSummaryApiView("draft2", None, None, UNIX_EPOCH.plusSeconds(1)),
+                    AppDraftSummaryApiView("draft1", None, None, UNIX_EPOCH),
                 ),
                 appDraftSummaries,
             )
@@ -822,8 +1473,8 @@ abstract class DataStoreConformanceTest {
 
             assertEquals(
                 listOf(
-                    AppDraftSummaryApiView("draft3", None, UNIX_EPOCH.plusSeconds(2)),
-                    AppDraftSummaryApiView("draft2", None, UNIX_EPOCH.plusSeconds(1)),
+                    AppDraftSummaryApiView("draft3", None, None, UNIX_EPOCH.plusSeconds(2)),
+                    AppDraftSummaryApiView("draft2", None, None, UNIX_EPOCH.plusSeconds(1)),
                 ),
                 appDraftSummaries,
             )
@@ -858,8 +1509,8 @@ abstract class DataStoreConformanceTest {
 
             assertEquals(
                 listOf(
-                    AppDraftSummaryApiView("draft2", None, UNIX_EPOCH.plusSeconds(1)),
-                    AppDraftSummaryApiView("draft1", None, UNIX_EPOCH),
+                    AppDraftSummaryApiView("draft2", None, None, UNIX_EPOCH.plusSeconds(1)),
+                    AppDraftSummaryApiView("draft1", None, None, UNIX_EPOCH),
                 ),
                 appDraftSummaries,
             )
@@ -1129,6 +1780,28 @@ abstract class DataStoreConformanceTest {
                 }
             },
         )
+
+        private val ICON_UPLOAD_SOURCE = BlobLocation(BlobService.LOCAL, "uploads", "source1")
+        private val ICON_UPLOAD_DESTINATION =
+            BlobLocation(BlobService.LOCAL, "private", "destination1")
+
+        private suspend fun createAppDraftIconUpload(
+            tx: DataStore.Transaction,
+            uploadId: String = "upload1",
+            appDraftId: String = "draft1",
+            source: BlobLocation = ICON_UPLOAD_SOURCE,
+            destinationBlobId: String = "blob1",
+            destination: BlobLocation = ICON_UPLOAD_DESTINATION,
+        ): DataStoreResult<Unit> {
+            return tx.createAppDraftIconUpload(
+                uploadId = uploadId,
+                appDraftId = appDraftId,
+                source = source,
+                destinationBlobId = destinationBlobId,
+                destination = destination,
+                createTime = UNIX_EPOCH,
+            )
+        }
 
         private fun appName(value: String): AppName {
             return AppName.fromString(value).unwrap()

@@ -6,8 +6,27 @@ package app.accrescent.server.domain.api.console2
 
 import app.accrescent.server.core.causedBy
 import app.accrescent.server.domain.IdGenerationError
+import app.accrescent.server.domain.ports.driven.blobstorage2.BlobStorageError
 import app.accrescent.server.domain.ports.driven.datastore2.DataStoreError
 import app.accrescent.server.domain.ports.driving.api.console2.ServerError
+
+/**
+ * Converts a [BlobStorageError] into its corresponding [ServerError].
+ *
+ * @param error the blob storage error to convert.
+ * @return the corresponding server error, caused by [error].
+ */
+fun toServerError(error: BlobStorageError): ServerError {
+    val serverError = when (error) {
+        is BlobStorageError.NotFound,
+        is BlobStorageError.UnsupportedService,
+        is BlobStorageError.Unknown -> ServerError.InternalServerError()
+
+        is BlobStorageError.Unavailable -> ServerError.ServiceUnavailableError()
+    }
+
+    return serverError.causedBy(error)
+}
 
 /**
  * Converts a [DataStoreError] into its corresponding [ServerError].

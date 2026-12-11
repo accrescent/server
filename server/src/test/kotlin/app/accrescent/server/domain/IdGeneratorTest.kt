@@ -33,6 +33,10 @@ class IdGeneratorTest {
             return listOf(
                 GenerateIdGeneratesIdsWithCorrectPrefixTestCase(IdType.APP, "app"),
                 GenerateIdGeneratesIdsWithCorrectPrefixTestCase(IdType.APP_DRAFT, "ad"),
+                GenerateIdGeneratesIdsWithCorrectPrefixTestCase(
+                    IdType.APP_DRAFT_ICON_UPLOAD,
+                    "adiu",
+                ),
                 GenerateIdGeneratesIdsWithCorrectPrefixTestCase(IdType.APP_DRAFT_LISTING, "adl"),
                 GenerateIdGeneratesIdsWithCorrectPrefixTestCase(IdType.APP_PACKAGE, "pkg"),
                 GenerateIdGeneratesIdsWithCorrectPrefixTestCase(IdType.BLOB_OBJECT_KEY, "obj"),

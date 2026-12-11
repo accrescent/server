@@ -49,3 +49,50 @@ CREATE TABLE app_draft_listing_texts (
             || CHAR_LENGTH(short_description) || ':' || short_description
     )))
 );
+
+-- Blobs
+CREATE TABLE blobs (
+    id varchar PRIMARY KEY,
+    create_time timestamp with time zone NOT NULL,
+    service varchar NOT NULL CHECK (service IN ('gcs', 'local')),
+    bucket_name varchar NOT NULL CHECK (octet_length(bucket_name) BETWEEN 1 AND 256),
+    object_key varchar NOT NULL CHECK (octet_length(object_key) BETWEEN 1 AND 1024),
+    status varchar NOT NULL CHECK (status IN ('pending', 'committed')),
+    app_draft_icon_upload_id varchar,
+    icon_app_draft_id varchar,
+    UNIQUE (service, bucket_name, object_key),
+    UNIQUE (id, app_draft_icon_upload_id),
+    UNIQUE (id, icon_app_draft_id),
+    CHECK ((status = 'pending') = (app_draft_icon_upload_id IS NOT NULL)),
+    CHECK ((status = 'committed') = (icon_app_draft_id IS NOT NULL))
+);
+
+-- App draft icons and their uploads
+CREATE TABLE app_draft_icon_uploads (
+    id varchar PRIMARY KEY,
+    app_draft_id varchar NOT NULL UNIQUE REFERENCES app_drafts(id),
+    create_time timestamp with time zone NOT NULL,
+    source_service varchar NOT NULL CHECK (source_service IN ('gcs', 'local')),
+    source_bucket_name varchar NOT NULL CHECK (octet_length(source_bucket_name) BETWEEN 1 AND 256),
+    source_object_key varchar NOT NULL CHECK (octet_length(source_object_key) BETWEEN 1 AND 1024),
+    destination_blob_id varchar,
+    result varchar CHECK (result IN (
+        'succeeded',
+        'invalid_png',
+        'invalid_image_dimensions'
+    )),
+    UNIQUE (source_service, source_bucket_name, source_object_key),
+    -- Pending uploads own exactly one destination blob, and completed uploads own none since
+    -- completing an upload releases its blob
+    CHECK ((result IS NULL) = (destination_blob_id IS NOT NULL)),
+    -- The owned blob must reference this upload back. The blob's own constraints then guarantee
+    -- it's pending since only pending blobs can be owned by an upload.
+    FOREIGN KEY (destination_blob_id, id) REFERENCES blobs(id, app_draft_icon_upload_id)
+);
+CREATE TABLE app_draft_icons (
+    app_draft_id varchar PRIMARY KEY REFERENCES app_drafts(id),
+    blob_id varchar NOT NULL UNIQUE,
+    -- The owned blob must reference this icon back. The blob's own constraints then guarantee it's
+    -- committed since only committed blobs can be owned by an icon.
+    FOREIGN KEY (blob_id, app_draft_id) REFERENCES blobs(id, icon_app_draft_id)
+);

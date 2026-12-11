@@ -52,6 +52,11 @@ sealed interface ListAppDraftSummariesError
 sealed interface UpdateAppDraftListingTextError
 
 /**
+ * An error that can occur when creating an app draft icon upload.
+ */
+sealed interface UploadAppDraftIconError
+
+/**
  * A server-side error that can occur in any console API method.
  */
 sealed class ServerError :
@@ -64,7 +69,8 @@ sealed class ServerError :
     GetOrganizationError,
     GetSelfError,
     ListAppDraftSummariesError,
-    UpdateAppDraftListingTextError {
+    UpdateAppDraftListingTextError,
+    UploadAppDraftIconError {
     /**
      * The server encountered an unexpected internal error.
      */
@@ -85,6 +91,13 @@ sealed class ServerError :
  */
 class ActiveAppDraftLimitExceededError : Error(), CreateAppDraftError {
     override val message = "active app draft limit exceeded"
+}
+
+/**
+ * The app draft already has an icon.
+ */
+class AppDraftIconAlreadyExistsError : Error(), UploadAppDraftIconError {
+    override val message = "app draft icon already exists"
 }
 
 /**
@@ -112,7 +125,8 @@ class InsufficientPermissionError :
     GetAppDraftDetailsError,
     GetOrganizationError,
     ListAppDraftSummariesError,
-    UpdateAppDraftListingTextError {
+    UpdateAppDraftListingTextError,
+    UploadAppDraftIconError {
     override val message = "insufficient permission"
 }
 
@@ -136,6 +150,7 @@ class UnauthenticatedError :
     GetOrganizationError,
     GetSelfError,
     ListAppDraftSummariesError,
-    UpdateAppDraftListingTextError {
+    UpdateAppDraftListingTextError,
+    UploadAppDraftIconError {
     override val message = "unauthenticated"
 }

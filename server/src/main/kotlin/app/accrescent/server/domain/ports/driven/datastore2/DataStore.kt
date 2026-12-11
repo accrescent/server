@@ -10,6 +10,7 @@ import app.accrescent.server.core.PositiveInt
 import app.accrescent.server.domain.appstore.AppName
 import app.accrescent.server.domain.appstore.AppShortDescription
 import app.accrescent.server.domain.authn.ExternalUserId
+import app.accrescent.server.domain.blob.BlobLocation
 import app.accrescent.server.domain.crypto.Sha256Hash
 import arrow.core.Either
 import arrow.core.None
@@ -114,6 +115,33 @@ interface DataStore {
      */
     abstract class Transaction {
         /**
+         * Checks whether an app draft has an icon.
+         *
+         * @param appDraftId the ID of the app draft to check.
+         * @return whether the app draft has an icon, or false if the app draft does not exist.
+         */
+        abstract suspend fun appDraftHasIcon(appDraftId: String): DataStoreResult<Boolean>
+
+        /**
+         * Completes a pending app draft icon upload.
+         *
+         * Completing an upload releases its destination blob. If [result] is
+         * [AppDraftIconUploadResult.SUCCEEDED], the destination blob becomes the app draft's icon.
+         * Otherwise, it's deleted.
+         *
+         * Does nothing if the upload does not exist or was already completed.
+         *
+         * @param uploadId the ID of the upload to complete.
+         * @param result the result of processing the upload.
+         * @return [DataStoreError.ConsistencyViolation] if the upload is pending, [result] is
+         * [AppDraftIconUploadResult.SUCCEEDED], and the app draft already has an icon.
+         */
+        abstract suspend fun completeAppDraftIconUpload(
+            uploadId: String,
+            result: AppDraftIconUploadResult,
+        ): DataStoreResult<Unit>
+
+        /**
          * Counts the app drafts in an organization.
          *
          * @param organizationId the ID of the organization to count the app drafts of.
@@ -136,6 +164,29 @@ interface DataStore {
         abstract suspend fun createAppDraft(
             appDraftId: String,
             organizationId: String,
+            createTime: OffsetDateTime,
+        ): DataStoreResult<Unit>
+
+        /**
+         * Creates a pending icon upload for an app draft along with the blob it owns.
+         *
+         * @param uploadId the ID of the upload to create.
+         * @param appDraftId the ID of the app draft the upload is for.
+         * @param source the location of the object to be uploaded.
+         * @param destinationBlobId the ID of the reserved destination blob to create.
+         * @param destination the reserved location for the processed icon if the icon is validated.
+         * @param createTime the creation timestamp to set for the upload and its blob.
+         * @return [DataStoreError.ConsistencyViolation] if the app draft already has an icon
+         * upload, the app draft doesn't exist, an upload or blob with the same ID already exists,
+         * an upload with the same [source] already exists, or a blob with a location of
+         * [destination] already exists.
+         */
+        abstract suspend fun createAppDraftIconUpload(
+            uploadId: String,
+            appDraftId: String,
+            source: BlobLocation,
+            destinationBlobId: String,
+            destination: BlobLocation,
             createTime: OffsetDateTime,
         ): DataStoreResult<Unit>
 
@@ -205,10 +256,23 @@ interface DataStore {
         /**
          * Deletes an app draft.
          *
+         * All blobs owned by the app draft are deleted.
+         *
          * @param appDraftId the ID of the app draft to delete.
          * @return [DataStoreError.EntityNotFound] if no app draft with the given ID exists.
          */
         abstract suspend fun deleteAppDraft(appDraftId: String): DataStoreResult<Unit>
+
+        /**
+         * Deletes an app draft's icon upload if it has one.
+         *
+         * If the upload is pending, the blob it owns is deleted.
+         *
+         * @param appDraftId the ID of the app draft to delete the icon upload of.
+         */
+        abstract suspend fun deleteAppDraftIconUploadByAppDraftId(
+            appDraftId: String,
+        ): DataStoreResult<Unit>
 
         /**
          * Finds the API view of an app draft's listing text.
@@ -242,6 +306,26 @@ interface DataStore {
         abstract suspend fun findOrgIdByOwnerUserId(
             userId: String,
         ): DataStoreResult<Option<String>>
+
+        /**
+         * Finds the pending app draft icon upload with a given source location.
+         *
+         * @param source the location of the upload's source blob.
+         * @return the pending upload, or [None] if no pending upload has a source of [source].
+         */
+        abstract suspend fun findPendingAppDraftIconUploadBySource(
+            source: BlobLocation,
+        ): DataStoreResult<Option<PendingAppDraftIconUploadView>>
+
+        /**
+         * Finds which of the given locations no blob has as its location.
+         *
+         * @param locations the locations to check.
+         * @return the subset of [locations] at which no blob has its location.
+         */
+        abstract suspend fun findUnreferencedBlobLocations(
+            locations: List<BlobLocation>,
+        ): DataStoreResult<Set<BlobLocation>>
 
         /**
          * Finds the ID of a user a session belongs to if the session is active.

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-only
 
-package app.accrescent.server.domain.ports.driven.blobstorage
+package app.accrescent.server.domain.ports.driven.blobstorage2
 
 import arrow.core.None
 import arrow.core.Option

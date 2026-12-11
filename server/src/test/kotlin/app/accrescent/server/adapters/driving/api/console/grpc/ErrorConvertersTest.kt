@@ -5,6 +5,7 @@
 package app.accrescent.server.adapters.driving.api.console.grpc
 
 import app.accrescent.server.domain.ports.driving.api.console2.ActiveAppDraftLimitExceededError
+import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIconAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingTextAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftError
 import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftListingTextError
@@ -20,6 +21,7 @@ import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSumma
 import app.accrescent.server.domain.ports.driving.api.console2.ServerError
 import app.accrescent.server.domain.ports.driving.api.console2.UnauthenticatedError
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextError
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconError
 import build.buf.gen.accrescent.console.v1.ErrorReason
 import com.google.rpc.Code
 import com.google.rpc.ErrorInfo
@@ -141,6 +143,18 @@ class ErrorConvertersTest {
     }
 
     @ParameterizedTest
+    @MethodSource("toStatusCorrectlyConvertsUploadAppDraftIconErrorTestCases")
+    fun `toStatus correctly converts UploadAppDraftIconError`(
+        testCase: ToStatusCorrectlyConvertsUploadAppDraftIconErrorTestCase,
+    ) {
+        val status = toStatus(testCase.error)
+
+        assertEquals(testCase.expectedCode, Code.forNumber(status.code))
+        assertTrue(status.message.isNotEmpty())
+        assertEquals(testCase.expectedErrorInfo, unpackErrorInfo(status))
+    }
+
+    @ParameterizedTest
     @MethodSource("toStatusCorrectlyConvertsServerErrorTestCases")
     fun `toStatus correctly converts ServerError`(
         testCase: ToStatusCorrectlyConvertsServerErrorTestCase,
@@ -203,6 +217,12 @@ class ErrorConvertersTest {
 
         data class ToStatusCorrectlyConvertsUpdateAppDraftListingTextErrorTestCase(
             val error: UpdateAppDraftListingTextError,
+            val expectedCode: Code,
+            val expectedErrorInfo: ErrorInfo,
+        )
+
+        data class ToStatusCorrectlyConvertsUploadAppDraftIconErrorTestCase(
+            val error: UploadAppDraftIconError,
             val expectedCode: Code,
             val expectedErrorInfo: ErrorInfo,
         )
@@ -372,6 +392,28 @@ class ErrorConvertersTest {
                     EtagMismatchError(),
                     Code.ABORTED,
                     errorInfo(ErrorReason.ERROR_REASON_ETAG_MISMATCH),
+                ),
+            )
+        }
+
+        @JvmStatic
+        private fun toStatusCorrectlyConvertsUploadAppDraftIconErrorTestCases():
+                List<ToStatusCorrectlyConvertsUploadAppDraftIconErrorTestCase> {
+            return listOf(
+                ToStatusCorrectlyConvertsUploadAppDraftIconErrorTestCase(
+                    UnauthenticatedError(),
+                    Code.UNAUTHENTICATED,
+                    errorInfo(ErrorReason.ERROR_REASON_UNAUTHENTICATED),
+                ),
+                ToStatusCorrectlyConvertsUploadAppDraftIconErrorTestCase(
+                    InsufficientPermissionError(),
+                    Code.PERMISSION_DENIED,
+                    errorInfo(ErrorReason.ERROR_REASON_INSUFFICIENT_PERMISSION),
+                ),
+                ToStatusCorrectlyConvertsUploadAppDraftIconErrorTestCase(
+                    AppDraftIconAlreadyExistsError(),
+                    Code.ALREADY_EXISTS,
+                    errorInfo(ErrorReason.ERROR_REASON_ALREADY_EXISTS),
                 ),
             )
         }

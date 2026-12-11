@@ -30,6 +30,8 @@ import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSumma
 import app.accrescent.server.domain.ports.driving.api.console2.Organization
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextRequest
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextResponse
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconRequest
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconResponse
 import app.accrescent.server.domain.ports.driving.api.console2.User
 import app.accrescent.server.domain.ports.driving.api.console2.UserRole
 import app.accrescent.server.domain.uri.HttpUri
@@ -53,6 +55,8 @@ import build.buf.gen.accrescent.console.v1.listAppDraftSummariesResponse
 import build.buf.gen.accrescent.console.v1.organization
 import build.buf.gen.accrescent.console.v1.updateAppDraftListingTextRequest
 import build.buf.gen.accrescent.console.v1.updateAppDraftListingTextResponse
+import build.buf.gen.accrescent.console.v1.uploadAppDraftIconRequest
+import build.buf.gen.accrescent.console.v1.uploadAppDraftIconResponse
 import build.buf.gen.accrescent.console.v1.user
 import com.google.protobuf.fieldMask
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -180,6 +184,14 @@ class MessageConvertersTest {
     }
 
     @Test
+    fun `toDomain correctly converts UploadAppDraftIconRequest`() {
+        val proto = uploadAppDraftIconRequest { appDraftId = "draft1" }
+        val domain = UploadAppDraftIconRequest("draft1")
+
+        assertEquals(domain, toDomain(proto))
+    }
+
+    @Test
     fun `toProto correctly converts CreateAppDraftResponse`() {
         val domain = CreateAppDraftResponse("draft1")
         val proto = createAppDraftResponse { appDraftId = "draft1" }
@@ -302,6 +314,23 @@ class MessageConvertersTest {
     fun `toProto correctly converts UpdateAppDraftListingTextResponse`() {
         val domain = UpdateAppDraftListingTextResponse("etag1")
         val proto = updateAppDraftListingTextResponse { etag = "etag1" }
+
+        assertEquals(proto, toProto(domain))
+    }
+
+    @Test
+    fun `toProto correctly converts UploadAppDraftIconResponse`() {
+        val domain = UploadAppDraftIconResponse(
+            appDraftIconUploadId = "upload1",
+            uploadUri = HttpUri.fromString("https://example.com/upload").unwrap(),
+            uploadHeaders = mapOf("header1" to "value1", "header2" to "value2"),
+        )
+        val proto = uploadAppDraftIconResponse {
+            appDraftIconUploadId = "upload1"
+            uploadUri = "https://example.com/upload"
+            uploadHeaders["header1"] = "value1"
+            uploadHeaders["header2"] = "value2"
+        }
 
         assertEquals(proto, toProto(domain))
     }

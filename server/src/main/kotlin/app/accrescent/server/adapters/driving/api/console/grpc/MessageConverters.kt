@@ -24,6 +24,8 @@ import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSumma
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesResponse
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextRequest
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextResponse
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconRequest
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconResponse
 import app.accrescent.server.domain.ports.driving.api.console2.UserRole
 import arrow.core.None
 import arrow.core.Some
@@ -39,6 +41,7 @@ import build.buf.gen.accrescent.console.v1.getSelfResponse
 import build.buf.gen.accrescent.console.v1.listAppDraftSummariesResponse
 import build.buf.gen.accrescent.console.v1.organization
 import build.buf.gen.accrescent.console.v1.updateAppDraftListingTextResponse
+import build.buf.gen.accrescent.console.v1.uploadAppDraftIconResponse
 import build.buf.gen.accrescent.console.v1.user
 import build.buf.gen.accrescent.console.v1.AppDraftSummary as AppDraftSummaryProto
 import build.buf.gen.accrescent.console.v1.CreateAppDraftListingTextRequest as CreateAppDraftListingTextRequestProto
@@ -56,6 +59,8 @@ import build.buf.gen.accrescent.console.v1.ListAppDraftSummariesRequest as ListA
 import build.buf.gen.accrescent.console.v1.ListAppDraftSummariesResponse as ListAppDraftSummariesResponseProto
 import build.buf.gen.accrescent.console.v1.UpdateAppDraftListingTextRequest as UpdateAppDraftListingTextRequestProto
 import build.buf.gen.accrescent.console.v1.UpdateAppDraftListingTextResponse as UpdateAppDraftListingTextResponseProto
+import build.buf.gen.accrescent.console.v1.UploadAppDraftIconRequest as UploadAppDraftIconRequestProto
+import build.buf.gen.accrescent.console.v1.UploadAppDraftIconResponse as UploadAppDraftIconResponseProto
 import build.buf.gen.accrescent.console.v1.UserRole as UserRoleProto
 
 fun toDomain(request: CreateAppDraftRequestProto): CreateAppDraftRequest {
@@ -112,6 +117,10 @@ fun toDomain(request: UpdateAppDraftListingTextRequestProto): UpdateAppDraftList
             None
         },
     )
+}
+
+fun toDomain(request: UploadAppDraftIconRequestProto): UploadAppDraftIconRequest {
+    return UploadAppDraftIconRequest(request.appDraftId)
 }
 
 fun toProto(response: CreateAppDraftResponse): CreateAppDraftResponseProto {
@@ -175,6 +184,14 @@ fun toProto(response: ListAppDraftSummariesResponse): ListAppDraftSummariesRespo
 fun toProto(response: UpdateAppDraftListingTextResponse): UpdateAppDraftListingTextResponseProto {
     return updateAppDraftListingTextResponse {
         etag = response.etag
+    }
+}
+
+fun toProto(response: UploadAppDraftIconResponse): UploadAppDraftIconResponseProto {
+    return uploadAppDraftIconResponse {
+        appDraftIconUploadId = response.appDraftIconUploadId
+        uploadUri = response.uploadUri.intoString()
+        uploadHeaders.putAll(response.uploadHeaders)
     }
 }
 

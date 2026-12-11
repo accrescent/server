@@ -105,14 +105,17 @@ jobs:
       - uses: google-github-actions/auth@v3.0.0
         with:
           project_id: ${{ vars.GOOGLE_CLOUD_PROJECT_ID }}
+          service_account: ${{ vars.GOOGLE_CLOUD_SERVICE_ACCOUNT }}
           workload_identity_provider: ${{ vars.GOOGLE_CLOUD_WORKLOAD_IDENTITY_PROVIDER }}
       # Use intermediate environment variables for a little extra security. See
       # https://docs.github.com/en/actions/reference/security/secure-use#use-an-intermediate-environment-variable.
       - run: >
           ./gradlew integrationTest
           -PintegrationTest.secretManager.secretVersion="$SECRET_MANAGER_TEST_SECRET_VERSION"
+          -PintegrationTest.gcs.bucket="$GCS_TEST_BUCKET"
         env:
           SECRET_MANAGER_TEST_SECRET_VERSION: ${{ vars.SECRET_MANAGER_TEST_SECRET_VERSION }}
+          GCS_TEST_BUCKET: ${{ vars.GCS_TEST_BUCKET }}
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:

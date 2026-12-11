@@ -5,6 +5,7 @@
 package app.accrescent.server.domain.api.console2
 
 import app.accrescent.server.core.NonNegativeInt
+import app.accrescent.server.core.NonNegativeLong
 import app.accrescent.server.core.PositiveInt
 import app.accrescent.server.core.bindMapLeft
 import app.accrescent.server.core.toEitherBind
@@ -12,11 +13,14 @@ import app.accrescent.server.core.unwrap
 import app.accrescent.server.domain.IdGenerator
 import app.accrescent.server.domain.IdType
 import app.accrescent.server.domain.authn.ExternalUserId
+import app.accrescent.server.domain.blob.BlobLocation
+import app.accrescent.server.domain.ports.driven.blobstorage2.BlobStorage
 import app.accrescent.server.domain.ports.driven.datastore2.AppDraftSummarySortKey
 import app.accrescent.server.domain.ports.driven.datastore2.DataStore
 import app.accrescent.server.domain.ports.driven.datastore2.HasPermissionRequest
 import app.accrescent.server.domain.ports.driven.timestampsource.TimestampSource
 import app.accrescent.server.domain.ports.driving.api.console2.ActiveAppDraftLimitExceededError
+import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIconAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingText
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingTextAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftSummary
@@ -50,6 +54,9 @@ import app.accrescent.server.domain.ports.driving.api.console2.Organization
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextError
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextRequest
 import app.accrescent.server.domain.ports.driving.api.console2.UpdateAppDraftListingTextResponse
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconError
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconRequest
+import app.accrescent.server.domain.ports.driving.api.console2.UploadAppDraftIconResponse
 import app.accrescent.server.domain.ports.driving.api.console2.User
 import app.accrescent.server.domain.ports.driving.api.console2.UserRole
 import app.accrescent.server.impl.v1.ListAppDraftSummariesPageToken
@@ -64,6 +71,9 @@ import arrow.core.raise.ensure
 import com.google.protobuf.InvalidProtocolBufferException
 import com.google.protobuf.timestamp
 import com.google.protobuf.util.Timestamps
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlin.io.encoding.Base64
@@ -72,15 +82,23 @@ import kotlin.io.encoding.Base64
  * Primary implementation of [ConsoleApi].
  *
  * @param dataStore the data store to use for data persistence.
+ * @param blobStorage the blob storage to store objects in.
  * @param idGenerator the generator of resource IDs.
  * @param timestampSource the source of timestamps to use.
  * @param adminExternalUserId the external identity of the sole administrator user.
+ * @param appDraftIconUploadBucketName the name of the object storage bucket users should upload app
+ * draft icons to.
+ * @param privateBucketName the name of the object storage bucket the server should use for private
+ * object storage.
  */
 class ConsoleApiImpl(
     private val dataStore: DataStore,
+    private val blobStorage: BlobStorage,
     private val idGenerator: IdGenerator,
     private val timestampSource: TimestampSource,
     private val adminExternalUserId: ExternalUserId,
+    private val appDraftIconUploadBucketName: String,
+    private val privateBucketName: String,
 ) : ConsoleApi {
     override suspend fun createAppDraft(
         context: CallContext,
@@ -290,6 +308,21 @@ class ConsoleApiImpl(
             .bindMapLeft(::toServerError)
             .bind()
 
+        // Sign the icon URIs concurrently since each signature may require a network request
+        val iconUris = coroutineScope {
+            appDraftSummaries
+                .map { summary ->
+                    async {
+                        summary.iconLocation.fold(
+                            { Either.Right(None) },
+                            { blobStorage.signDownloadUri(it).map(::Some) },
+                        )
+                    }
+                }
+                .awaitAll()
+        }
+            .map { it.bindMapLeft(::toServerError) }
+
         // Return a page token if we haven't definitely reached the end of the collection
         val nextPageToken = if (appDraftSummaries.size == pageSize.value) {
             val lastAppDraftSummary = appDraftSummaries.last()
@@ -303,9 +336,9 @@ class ConsoleApiImpl(
         }
 
         ListAppDraftSummariesResponse(
-            appDraftSummaries = appDraftSummaries.map {
-                // App drafts can't have icons or packages yet, so don't set those fields yet
-                AppDraftSummary(it.id, it.name, None, None)
+            appDraftSummaries = appDraftSummaries.zip(iconUris) { summary, iconUri ->
+                // App drafts can't have packages yet, so don't set that field yet
+                AppDraftSummary(summary.id, summary.name, iconUri, None)
             },
             nextPageToken = nextPageToken,
         )
@@ -342,8 +375,74 @@ class ConsoleApiImpl(
         UpdateAppDraftListingTextResponse(etag)
     }
 
+    override suspend fun uploadAppDraftIcon(
+        context: CallContext,
+        request: UploadAppDraftIconRequest,
+    ): Either<UploadAppDraftIconError, UploadAppDraftIconResponse> = either {
+        val currentTime = timestampSource.now()
+        val [uploadId, source] = dataStore.runInTransaction { tx ->
+            val userId = authenticateCaller(tx, context.sessionId, currentTime)
+
+            val hasPermission = tx
+                .hasPermission(HasPermissionRequest.EditAppDraftListing(request.appDraftId, userId))
+                .bindMapLeft(::toServerError)
+            ensure(hasPermission, ::InsufficientPermissionError)
+
+            // The app draft is guaranteed to exist since permission is granted
+            val hasIcon = tx.appDraftHasIcon(request.appDraftId).bindMapLeft(::toServerError)
+            ensure(!hasIcon, ::AppDraftIconAlreadyExistsError)
+
+            val uploadId =
+                idGenerator.generateId(IdType.APP_DRAFT_ICON_UPLOAD).bindMapLeft(::toServerError)
+            val destinationBlobId =
+                idGenerator.generateId(IdType.EXTERNAL_BLOB).bindMapLeft(::toServerError)
+            val source = BlobLocation(
+                service = blobStorage.service,
+                bucketName = appDraftIconUploadBucketName,
+                objectKey = idGenerator
+                    .generateId(IdType.BLOB_OBJECT_KEY)
+                    .bindMapLeft(::toServerError),
+            )
+            val destination = BlobLocation(
+                service = blobStorage.service,
+                bucketName = privateBucketName,
+                objectKey = idGenerator
+                    .generateId(IdType.BLOB_OBJECT_KEY)
+                    .bindMapLeft(::toServerError),
+            )
+
+            // Upsert the app draft's pending icon upload
+            tx
+                .deleteAppDraftIconUploadByAppDraftId(request.appDraftId)
+                .bindMapLeft(::toServerError)
+            tx
+                .createAppDraftIconUpload(
+                    uploadId = uploadId,
+                    appDraftId = request.appDraftId,
+                    source = source,
+                    destinationBlobId = destinationBlobId,
+                    destination = destination,
+                    createTime = currentTime,
+                )
+                .bindMapLeft(::toServerError)
+
+            Pair(uploadId, source)
+        }
+            .bindMapLeft(::toServerError)
+            .bind()
+
+        (val uri, val headers) = blobStorage
+            .signUploadUri(source, APP_DRAFT_ICON_MAX_SIZE_BYTES)
+            .bindMapLeft(::toServerError)
+
+        UploadAppDraftIconResponse(uploadId, uri, headers)
+    }
+
     private companion object {
         private val ACTIVE_APP_DRAFT_LIMIT = NonNegativeInt.new(3).unwrap()
+
+        // 1 MiB
+        private val APP_DRAFT_ICON_MAX_SIZE_BYTES = NonNegativeLong.new(1_048_576).unwrap()
         private val DEFAULT_PAGE_SIZE = PositiveInt.new(50).unwrap()
         private val MAX_PAGE_SIZE = PositiveInt.new(50).unwrap()
         private val PUBLISHED_APP_LIMIT = NonNegativeInt.new(1).unwrap()

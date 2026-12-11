@@ -12,7 +12,10 @@ import app.accrescent.server.core.runOnVirtualThread
 import app.accrescent.server.domain.appstore.AppName
 import app.accrescent.server.domain.appstore.AppShortDescription
 import app.accrescent.server.domain.authn.ExternalUserId
+import app.accrescent.server.domain.blob.BlobLocation
+import app.accrescent.server.domain.blob.BlobService
 import app.accrescent.server.domain.crypto.Sha256Hash
+import app.accrescent.server.domain.ports.driven.datastore2.AppDraftIconUploadResult
 import app.accrescent.server.domain.ports.driven.datastore2.AppDraftListingTextApiView
 import app.accrescent.server.domain.ports.driven.datastore2.AppDraftSummaryApiView
 import app.accrescent.server.domain.ports.driven.datastore2.AppDraftSummarySortKey
@@ -21,6 +24,7 @@ import app.accrescent.server.domain.ports.driven.datastore2.DataStoreError
 import app.accrescent.server.domain.ports.driven.datastore2.DataStoreResult
 import app.accrescent.server.domain.ports.driven.datastore2.HasPermissionRequest
 import app.accrescent.server.domain.ports.driven.datastore2.OrgApiView
+import app.accrescent.server.domain.ports.driven.datastore2.PendingAppDraftIconUploadView
 import arrow.core.Either
 import arrow.core.None
 import arrow.core.Option
@@ -134,6 +138,68 @@ class MemoryDataStore(vertx: Vertx) : DataStore {
  * @property connection the connection the transaction is running on.
  */
 private class MemoryTransaction(private val connection: SqlConnection) : DataStore.Transaction() {
+    override suspend fun appDraftHasIcon(appDraftId: String): DataStoreResult<Boolean> = either {
+        connection
+            .executeSingleQuery(
+                "SELECT EXISTS(SELECT 1 FROM app_draft_icons WHERE app_draft_id = ?)",
+                Tuple.of(appDraftId),
+            )
+            .requireValue<Boolean>(0)
+    }
+
+    override suspend fun completeAppDraftIconUpload(
+        uploadId: String,
+        result: AppDraftIconUploadResult,
+    ): DataStoreResult<Unit> = either {
+        val upload = connection
+            .executeOptionalQuery(
+                """
+                    SELECT app_draft_id, destination_blob_id
+                    FROM app_draft_icon_uploads
+                    WHERE id = ? AND result IS NULL
+                """.trimIndent(),
+                Tuple.of(uploadId),
+            )
+            .map { Pair(it.requireValue<String>(0), it.requireValue<String>(1)) }
+            .getOrNull()
+            ?: return@either
+        val (appDraftId, destinationBlobId) = upload
+
+        connection.executeSingleUpdate(
+            """
+                UPDATE app_draft_icon_uploads
+                SET result = ?, destination_blob_id = NULL
+                WHERE id = ?
+            """.trimIndent(),
+            Tuple.of(result.toSql(), uploadId),
+        )
+        when (result) {
+            AppDraftIconUploadResult.SUCCEEDED -> {
+                connection.executeSingleUpdate(
+                    """
+                        UPDATE blobs
+                        SET
+                            status = 'committed',
+                            app_draft_icon_upload_id = NULL,
+                            icon_app_draft_id = ?
+                        WHERE id = ?
+                    """.trimIndent(),
+                    Tuple.of(appDraftId, destinationBlobId),
+                )
+                connection.executeSingleUpdate(
+                    "INSERT INTO app_draft_icons (app_draft_id, blob_id) VALUES (?, ?)",
+                    Tuple.of(appDraftId, destinationBlobId),
+                )
+            }
+
+            AppDraftIconUploadResult.INVALID_PNG,
+            AppDraftIconUploadResult.INVALID_IMAGE_DIMENSIONS -> connection.executeSingleUpdate(
+                "DELETE FROM blobs WHERE id = ?",
+                Tuple.of(destinationBlobId),
+            )
+        }
+    }
+
     override suspend fun countAppDraftsInOrg(
         organizationId: String,
     ): DataStoreResult<NonNegativeInt> = either {
@@ -153,6 +219,64 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
         connection.executeSingleUpdate(
             "INSERT INTO app_drafts (id, organization_id, create_time) VALUES (?, ?, ?)",
             Tuple.of(appDraftId, organizationId, createTime),
+        )
+    }
+
+    override suspend fun createAppDraftIconUpload(
+        uploadId: String,
+        appDraftId: String,
+        source: BlobLocation,
+        destinationBlobId: String,
+        destination: BlobLocation,
+        createTime: OffsetDateTime,
+    ): DataStoreResult<Unit> = either {
+        // The blob must reference its owner before the owner can reference it
+        connection.executeSingleUpdate(
+            """
+                INSERT INTO blobs (
+                    id,
+                    create_time,
+                    service,
+                    bucket_name,
+                    object_key,
+                    status,
+                    app_draft_icon_upload_id
+                )
+                VALUES (?, ?, ?, ?, ?, 'pending', ?)
+            """.trimIndent(),
+            Tuple.of(
+                destinationBlobId,
+                createTime,
+                destination.service.toSql(),
+                destination.bucketName,
+                destination.objectKey,
+                uploadId,
+            ),
+        )
+        connection.executeSingleUpdate(
+            """
+                INSERT INTO app_draft_icon_uploads (
+                    id,
+                    app_draft_id,
+                    create_time,
+                    source_service,
+                    source_bucket_name,
+                    source_object_key,
+                    destination_blob_id
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """.trimIndent(),
+            Tuple.wrap(
+                listOf(
+                    uploadId,
+                    appDraftId,
+                    createTime,
+                    source.service.toSql(),
+                    source.bucketName,
+                    source.objectKey,
+                    destinationBlobId,
+                ),
+            ),
         )
     }
 
@@ -224,7 +348,41 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
     }
 
     override suspend fun deleteAppDraft(appDraftId: String): DataStoreResult<Unit> = either {
+        deleteAppDraftIconUploadByAppDraftId(appDraftId).bind()
+
+        // The icon must stop referencing its blob before the blob is released
+        connection.executeOptionalUpdate(
+            "DELETE FROM app_draft_icons WHERE app_draft_id = ?",
+            Tuple.of(appDraftId),
+        )
+        connection.executeOptionalUpdate(
+            "DELETE FROM blobs WHERE icon_app_draft_id = ?",
+            Tuple.of(appDraftId),
+        )
         connection.executeSingleUpdate("DELETE FROM app_drafts WHERE id = ?", Tuple.of(appDraftId))
+    }
+
+    override suspend fun deleteAppDraftIconUploadByAppDraftId(
+        appDraftId: String,
+    ): DataStoreResult<Unit> = either {
+        val uploadId = connection
+            .executeOptionalQuery(
+                "SELECT id FROM app_draft_icon_uploads WHERE app_draft_id = ?",
+                Tuple.of(appDraftId),
+            )
+            .map { it.requireValue<String>(0) }
+            .getOrNull()
+            ?: return@either
+
+        // The upload must stop referencing its blob before the blob is released
+        connection.executeSingleUpdate(
+            "DELETE FROM app_draft_icon_uploads WHERE id = ?",
+            Tuple.of(uploadId),
+        )
+        connection.executeUpdate(
+            "DELETE FROM blobs WHERE app_draft_icon_upload_id = ?",
+            Tuple.of(uploadId),
+        )
     }
 
     override suspend fun findAppDraftListingTextApiViewByAppDraftId(
@@ -279,6 +437,62 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
             Tuple.of(userId),
         )
             .map { it.requireValue<String>(0) }
+    }
+
+    override suspend fun findPendingAppDraftIconUploadBySource(
+        source: BlobLocation,
+    ): DataStoreResult<Option<PendingAppDraftIconUploadView>> = either {
+        connection.executeOptionalQuery(
+            """
+                SELECT
+                    app_draft_icon_uploads.id,
+                    destination_blobs.service,
+                    destination_blobs.bucket_name,
+                    destination_blobs.object_key
+                FROM app_draft_icon_uploads
+                JOIN blobs AS destination_blobs
+                ON destination_blobs.id = app_draft_icon_uploads.destination_blob_id
+                WHERE app_draft_icon_uploads.source_service = ?
+                AND app_draft_icon_uploads.source_bucket_name = ?
+                AND app_draft_icon_uploads.source_object_key = ?
+            """.trimIndent(),
+            Tuple.of(source.service.toSql(), source.bucketName, source.objectKey),
+        )
+            .map {
+                PendingAppDraftIconUploadView(
+                    id = it.requireValue<String>(0),
+                    destination = it.requireBlobLocation(1),
+                )
+            }
+    }
+
+    override suspend fun findUnreferencedBlobLocations(
+        locations: List<BlobLocation>,
+    ): DataStoreResult<Set<BlobLocation>> = either {
+        if (locations.isEmpty()) {
+            return@either emptySet()
+        }
+
+        connection
+            .executeQuery(
+                """
+                    SELECT locations.service, locations.bucket_name, locations.object_key
+                    FROM (VALUES ${blobLocationValues(locations.size)})
+                        AS locations (service, bucket_name, object_key)
+                    WHERE NOT EXISTS (
+                        SELECT 1
+                        FROM blobs
+                        WHERE blobs.service = locations.service
+                        AND blobs.bucket_name = locations.bucket_name
+                        AND blobs.object_key = locations.object_key
+                    )
+                """.trimIndent(),
+                Tuple.wrap(
+                    locations.flatMap { listOf(it.service.toSql(), it.bucketName, it.objectKey) },
+                ),
+            )
+            .map { it.requireBlobLocation(0) }
+            .toSet()
     }
 
     override suspend fun findUserIdByActiveSessionIdHash(
@@ -341,10 +555,18 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
         val rows = when (after) {
             is None -> connection.executeQuery(
                 """
-                    SELECT app_drafts.id, app_draft_listing_texts.name, app_drafts.create_time
+                    SELECT
+                        app_drafts.id,
+                        app_draft_listing_texts.name,
+                        blobs.service,
+                        blobs.bucket_name,
+                        blobs.object_key,
+                        app_drafts.create_time
                     FROM app_drafts
                     LEFT JOIN app_draft_listing_texts
                     ON app_draft_listing_texts.app_draft_id = app_drafts.id
+                    LEFT JOIN app_draft_icons ON app_draft_icons.app_draft_id = app_drafts.id
+                    LEFT JOIN blobs ON blobs.id = app_draft_icons.blob_id
                     WHERE app_drafts.organization_id = ?
                     ORDER BY app_drafts.create_time DESC, app_drafts.id DESC
                     LIMIT ?
@@ -354,10 +576,18 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
 
             is Some -> connection.executeQuery(
                 """
-                    SELECT app_drafts.id, app_draft_listing_texts.name, app_drafts.create_time
+                    SELECT
+                        app_drafts.id,
+                        app_draft_listing_texts.name,
+                        blobs.service,
+                        blobs.bucket_name,
+                        blobs.object_key,
+                        app_drafts.create_time
                     FROM app_drafts
                     LEFT JOIN app_draft_listing_texts
                     ON app_draft_listing_texts.app_draft_id = app_drafts.id
+                    LEFT JOIN app_draft_icons ON app_draft_icons.app_draft_id = app_drafts.id
+                    LEFT JOIN blobs ON blobs.id = app_draft_icons.blob_id
                     WHERE app_drafts.organization_id = ?
                     AND (app_drafts.create_time, app_drafts.id) < (?, ?)
                     ORDER BY app_drafts.create_time DESC, app_drafts.id DESC
@@ -371,7 +601,12 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
             AppDraftSummaryApiView(
                 id = it.requireValue<String>(0),
                 name = it.getSafeValue<String>(1),
-                createTime = it.requireValue<OffsetDateTime>(2),
+                iconLocation = if ((2..4).all { i -> it.getValue(i) == null }) {
+                    None
+                } else {
+                    Some(it.requireBlobLocation(2))
+                },
+                createTime = it.requireValue<OffsetDateTime>(5),
             )
         }
     }
@@ -446,6 +681,20 @@ private suspend fun SqlConnection.executeSingleQuery(sql: String, params: Tuple)
 }
 
 /**
+ * Executes a statement which may affect any number of rows.
+ *
+ * Shorthand for [executeUpdate] using H2's error mapping.
+ *
+ * @param sql the SQL statement to execute.
+ * @param params the statement's parameters.
+ * @return the number of rows the statement affected.
+ */
+context(_: Raise<DataStoreError>)
+private suspend fun SqlConnection.executeUpdate(sql: String, params: Tuple): Int {
+    return executeUpdate(sql, params, Throwable::toDataStoreError)
+}
+
+/**
  * Executes a query which should affect at most one row.
  *
  * Shorthand for [executeOptionalUpdate] using H2's error mapping.
@@ -470,6 +719,77 @@ private suspend fun SqlConnection.executeOptionalUpdate(sql: String, params: Tup
 context(_: Raise<DataStoreError>)
 private suspend fun SqlConnection.executeSingleUpdate(sql: String, params: Tuple) {
     executeSingleUpdate(sql, params, Throwable::toDataStoreError)
+}
+
+/**
+ * Converts this blob service into its SQL representation.
+ */
+private fun BlobService.toSql(): String {
+    return when (this) {
+        BlobService.GCS -> "gcs"
+        BlobService.LOCAL -> "local"
+    }
+}
+
+/**
+ * Converts this app draft icon upload result into its SQL representation.
+ */
+private fun AppDraftIconUploadResult.toSql(): String {
+    return when (this) {
+        AppDraftIconUploadResult.SUCCEEDED -> "succeeded"
+        AppDraftIconUploadResult.INVALID_PNG -> "invalid_png"
+        AppDraftIconUploadResult.INVALID_IMAGE_DIMENSIONS -> "invalid_image_dimensions"
+    }
+}
+
+/**
+ * Builds a `VALUES` list of blob locations, e.g., `(?, ?, ?), (?, ?, ?)`.
+ *
+ * @param count the number of row values to build.
+ * @return the row values, separated by commas.
+ */
+private fun blobLocationValues(count: Int): String {
+    return List(count) { "(?, ?, ?)" }.joinToString()
+}
+
+/**
+ * Gets a required blob location from consecutive row values.
+ *
+ * The values must have the order of service, then bucket name, then object key.
+ *
+ * Raises [DataStoreError.IllegalState] if any of the values are `null` or of the wrong type, or if
+ * the service is not a known blob service.
+ *
+ * @param columnIndex the index of the column containing the blob's service.
+ * @return the blob location fetched from the database.
+ */
+context(_: Raise<DataStoreError>)
+private fun Row.requireBlobLocation(columnIndex: Int): BlobLocation {
+    return BlobLocation(
+        service = requireBlobService(columnIndex),
+        bucketName = requireValue<String>(columnIndex + 1),
+        objectKey = requireValue<String>(columnIndex + 2),
+    )
+}
+
+/**
+ * Gets a required blob service from its SQL representation.
+ *
+ * Raises [DataStoreError.IllegalState] if the value is `null`, of the wrong type, or not a known
+ * blob service.
+ *
+ * @param columnIndex the index of the column containing the blob service.
+ * @return the blob service fetched from the database.
+ */
+context(raise: Raise<DataStoreError>)
+private fun Row.requireBlobService(columnIndex: Int): BlobService {
+    return when (val value = requireValue<String>(columnIndex)) {
+        "gcs" -> BlobService.GCS
+        "local" -> BlobService.LOCAL
+        else -> raise.raise(
+            DataStoreError.IllegalState().causedBy(UnknownBlobService(columnIndex, value)),
+        )
+    }
 }
 
 /**

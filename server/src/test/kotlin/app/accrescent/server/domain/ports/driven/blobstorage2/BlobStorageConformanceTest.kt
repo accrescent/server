@@ -383,6 +383,48 @@ abstract class BlobStorageConformanceTest<S : BlobStorage> {
     }
 
     @Test
+    suspend fun `exists returns true for existing object`() {
+        withBlobStorage { storage ->
+            val location = newLocation(storage)
+            createObject(storage, location, CONTENTS)
+
+            val exists = storage.exists(location)
+
+            assertEquals(true, exists.unwrap())
+        }
+    }
+
+    @Test
+    suspend fun `exists returns false for non-existent object`() {
+        withBlobStorage { storage ->
+            val exists = storage.exists(newLocation(storage))
+
+            assertEquals(false, exists.unwrap())
+        }
+    }
+
+    @Test
+    suspend fun `exists returns false for deleted object`() {
+        withBlobStorage { storage ->
+            val location = newLocation(storage)
+            storage.delete(createObject(storage, location, CONTENTS)).unwrap()
+
+            val exists = storage.exists(location)
+
+            assertEquals(false, exists.unwrap())
+        }
+    }
+
+    @Test
+    suspend fun `exists returns UnsupportedService for location in other service`() {
+        withBlobStorage { storage ->
+            val error = storage.exists(otherServiceLocation(storage))
+
+            assertInstanceOf<BlobStorageError.UnsupportedService>(error.unwrapErr())
+        }
+    }
+
+    @Test
     suspend fun `list includes live version of every object in bucket`() {
         withBlobStorage { storage ->
             val versions = setOf(

@@ -7,6 +7,11 @@ package app.accrescent.server.domain.ports.driving.api.console2
 import app.accrescent.server.core.Error
 
 /**
+ * An error that can occur when processing an app draft icon upload.
+ */
+sealed interface AppDraftIconUploadError
+
+/**
  * An error that can occur when creating an app draft.
  */
 sealed interface CreateAppDraftError
@@ -25,6 +30,11 @@ sealed interface DeleteAppDraftError
  * An error that can occur when getting an app draft's details.
  */
 sealed interface GetAppDraftDetailsError
+
+/**
+ * An error that can occur when getting an app draft icon upload.
+ */
+sealed interface GetAppDraftIconUploadError
 
 /**
  * An error that can occur when getting the authenticated user's organization.
@@ -65,6 +75,7 @@ sealed class ServerError :
     CreateAppDraftListingTextError,
     DeleteAppDraftError,
     GetAppDraftDetailsError,
+    GetAppDraftIconUploadError,
     GetMyOrganizationError,
     GetOrganizationError,
     GetSelfError,
@@ -123,6 +134,7 @@ class InsufficientPermissionError :
     CreateAppDraftListingTextError,
     DeleteAppDraftError,
     GetAppDraftDetailsError,
+    GetAppDraftIconUploadError,
     GetOrganizationError,
     ListAppDraftSummariesError,
     UpdateAppDraftListingTextError,
@@ -131,10 +143,24 @@ class InsufficientPermissionError :
 }
 
 /**
+ * The uploaded image does not have the required dimensions.
+ */
+class InvalidImageDimensionsError : Error(), AppDraftIconUploadError {
+    override val message = "image does not have the required dimensions"
+}
+
+/**
  * The provided page token is invalid.
  */
 class InvalidPageTokenError : Error(), ListAppDraftSummariesError {
     override val message = "invalid page token"
+}
+
+/**
+ * The uploaded image is not a valid PNG.
+ */
+class InvalidPngError : Error(), AppDraftIconUploadError {
+    override val message = "image is not a valid PNG"
 }
 
 /**
@@ -146,6 +172,7 @@ class UnauthenticatedError :
     CreateAppDraftListingTextError,
     DeleteAppDraftError,
     GetAppDraftDetailsError,
+    GetAppDraftIconUploadError,
     GetMyOrganizationError,
     GetOrganizationError,
     GetSelfError,

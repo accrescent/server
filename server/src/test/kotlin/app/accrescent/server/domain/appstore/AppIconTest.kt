@@ -4,7 +4,10 @@
 
 package app.accrescent.server.domain.appstore
 
+import app.accrescent.server.core.unwrap
 import app.accrescent.server.core.unwrapErr
+import app.accrescent.server.domain.crypto.Sha256Hash
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertInstanceOf
@@ -13,6 +16,7 @@ import java.awt.image.BufferedImage
 import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.io.path.createTempFile
+import kotlin.io.path.readBytes
 
 class AppIconTest {
     @Test
@@ -22,6 +26,15 @@ class AppIconTest {
         val result = AppIcon.parse(path)
 
         assertTrue(result.isRight())
+    }
+
+    @Test
+    fun `parse returns icon with SHA-256 hash of file contents`(@TempDir tempDir: Path) {
+        val path = imagePath(tempDir)
+
+        val icon = AppIcon.parse(path)
+
+        assertEquals(Sha256Hash.hash(path.readBytes()), icon.unwrap().sha256)
     }
 
     @Test

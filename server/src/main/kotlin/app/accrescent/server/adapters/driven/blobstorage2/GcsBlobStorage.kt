@@ -35,6 +35,7 @@ import com.google.auth.oauth2.ExternalAccountCredentials
 import com.google.auth.oauth2.GoogleCredentials
 import com.google.auth.oauth2.ImpersonatedCredentials
 import com.google.cloud.BaseServiceException
+import com.google.cloud.storage.Blob
 import com.google.cloud.storage.BlobId
 import com.google.cloud.storage.BlobInfo
 import com.google.cloud.storage.HttpMethod
@@ -162,6 +163,15 @@ class GcsBlobStorage private constructor(
         }
 
         ensure(deleted, BlobStorageError::NotFound)
+    }
+
+    override suspend fun exists(location: BlobLocation): BlobStorageResult<Boolean> = either {
+        val blobId = toBlobId(location)
+
+        // Request the minimum possible number of fields since we need only the object's existence
+        val blob: Blob? = callStorage { get(blobId, Storage.BlobGetOption.fields()) }
+
+        blob != null
     }
 
     override suspend fun list(

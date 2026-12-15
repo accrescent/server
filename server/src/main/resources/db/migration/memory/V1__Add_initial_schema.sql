@@ -92,6 +92,8 @@ CREATE TABLE app_draft_icon_uploads (
 CREATE TABLE app_draft_icons (
     app_draft_id varchar PRIMARY KEY REFERENCES app_drafts(id),
     blob_id varchar NOT NULL UNIQUE,
+    sha256 varbinary NOT NULL CHECK (octet_length(sha256) = 32),
+    etag varchar GENERATED ALWAYS AS (RAWTOHEX(sha256)),
     -- The owned blob must reference this icon back. The blob's own constraints then guarantee it's
     -- committed since only committed blobs can be owned by an icon.
     FOREIGN KEY (blob_id, app_draft_id) REFERENCES blobs(id, icon_app_draft_id)

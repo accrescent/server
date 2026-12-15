@@ -27,13 +27,13 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertInstanceOf
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.MethodSource
 
 /**
@@ -257,7 +257,7 @@ abstract class DataStoreConformanceTest {
                 tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
                 createAppDraftIconUpload(tx).bind()
                 tx
-                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .completeAppDraftIconUpload("upload1", SUCCEEDED_RESULT)
                     .bind()
             }
                 .unwrap2()
@@ -270,7 +270,7 @@ abstract class DataStoreConformanceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(AppDraftIconUploadResult::class)
+    @MethodSource("appDraftIconUploadResults")
     suspend fun `completeAppDraftIconUpload succeeds for already completed upload`(
         firstResult: AppDraftIconUploadResult,
     ) {
@@ -285,7 +285,7 @@ abstract class DataStoreConformanceTest {
 
             val result = dataStore.runInTransaction { tx ->
                 tx
-                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .completeAppDraftIconUpload("upload1", SUCCEEDED_RESULT)
                     .bind()
             }
                 .unwrap()
@@ -299,7 +299,7 @@ abstract class DataStoreConformanceTest {
         withMigratedDataStore { dataStore ->
             val result = dataStore.runInTransaction { tx ->
                 tx
-                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .completeAppDraftIconUpload("upload1", SUCCEEDED_RESULT)
                     .bind()
             }
                 .unwrap()
@@ -309,7 +309,7 @@ abstract class DataStoreConformanceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(AppDraftIconUploadResult::class)
+    @MethodSource("appDraftIconUploadResults")
     suspend fun `completeAppDraftIconUpload makes upload no longer found as pending`(
         result: AppDraftIconUploadResult,
     ) {
@@ -342,7 +342,7 @@ abstract class DataStoreConformanceTest {
                 tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
                 createAppDraftIconUpload(tx).bind()
                 tx
-                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .completeAppDraftIconUpload("upload1", SUCCEEDED_RESULT)
                     .bind()
                 tx.deleteAppDraftIconUploadByAppDraftId("draft1").bind()
                 createAppDraftIconUpload(
@@ -359,7 +359,7 @@ abstract class DataStoreConformanceTest {
             val error = dataStore
                 .runInTransaction { tx ->
                     tx
-                        .completeAppDraftIconUpload("upload2", AppDraftIconUploadResult.SUCCEEDED)
+                        .completeAppDraftIconUpload("upload2", SUCCEEDED_RESULT)
                         .bind()
                 }
                 .unwrap()
@@ -885,7 +885,7 @@ abstract class DataStoreConformanceTest {
                 tx
                     .completeAppDraftIconUpload(
                         "upload1",
-                        AppDraftIconUploadResult.SUCCEEDED,
+                        SUCCEEDED_RESULT,
                     )
                     .bind()
             }
@@ -952,6 +952,142 @@ abstract class DataStoreConformanceTest {
                 .unwrap()
 
             assertEquals(Unit.right(), result)
+        }
+    }
+
+    @Test
+    suspend fun `findAppDraftIconUploadApiViewById returns None for non-existent upload`() {
+        withMigratedDataStore { dataStore ->
+            val upload = dataStore
+                .runInTransaction { tx -> tx.findAppDraftIconUploadApiViewById("upload1").bind() }
+                .unwrap2()
+
+            assertEquals(None, upload)
+        }
+    }
+
+    @Test
+    suspend fun `findAppDraftIconUploadApiViewById returns None for deleted upload`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx.deleteAppDraftIconUploadByAppDraftId("draft1").bind()
+            }
+                .unwrap2()
+
+            val upload = dataStore
+                .runInTransaction { tx -> tx.findAppDraftIconUploadApiViewById("upload1").bind() }
+                .unwrap2()
+
+            assertEquals(None, upload)
+        }
+    }
+
+    @Test
+    suspend fun `findAppDraftIconUploadApiViewById returns source of pending upload`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+            }
+                .unwrap2()
+
+            val upload = dataStore
+                .runInTransaction { tx -> tx.findAppDraftIconUploadApiViewById("upload1").bind() }
+                .unwrap2()
+
+            assertEquals(Some(AppDraftIconUploadApiView.Pending(ICON_UPLOAD_SOURCE)), upload)
+        }
+    }
+
+    @Test
+    suspend fun `findAppDraftIconUploadApiViewById returns icon location of successful upload`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx.completeAppDraftIconUpload("upload1", SUCCEEDED_RESULT).bind()
+            }
+                .unwrap2()
+
+            val upload = dataStore
+                .runInTransaction { tx -> tx.findAppDraftIconUploadApiViewById("upload1").bind() }
+                .unwrap2()
+
+            val succeeded = assertInstanceOf<AppDraftIconUploadApiView.Succeeded>(upload.unwrap())
+            assertEquals(ICON_UPLOAD_DESTINATION, succeeded.iconLocation)
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("findAppDraftIconUploadApiViewByIdReturnsFailureOfUnsuccessfulUploadTestCases")
+    suspend fun `findAppDraftIconUploadApiViewById returns failure of unsuccessful upload`(
+        testCase: FindAppDraftIconUploadApiViewByIdReturnsFailureOfUnsuccessfulUploadTestCase,
+    ) {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                createAppDraftIconUpload(tx).bind()
+                tx.completeAppDraftIconUpload("upload1", testCase.result).bind()
+            }
+                .unwrap2()
+
+            val upload = dataStore
+                .runInTransaction { tx -> tx.findAppDraftIconUploadApiViewById("upload1").bind() }
+                .unwrap2()
+
+            assertEquals(Some(testCase.expectedView), upload)
+        }
+    }
+
+    @Test
+    suspend fun `findAppDraftIconUploadApiViewById returns same icon etag for icons with same hash`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                createSuccessfulAppDraftIconUploads(tx, ICON_SHA256, ICON_SHA256).bind()
+            }
+                .unwrap2()
+
+            val [first, second] = dataStore
+                .runInTransaction { tx ->
+                    listOf("upload1", "upload2").map {
+                        tx.requireAppDraftIconUploadApiViewById(it).bind()
+                    }
+                }
+                .unwrap2()
+
+            assertEquals(
+                assertInstanceOf<AppDraftIconUploadApiView.Succeeded>(first).iconEtag,
+                assertInstanceOf<AppDraftIconUploadApiView.Succeeded>(second).iconEtag,
+            )
+        }
+    }
+
+    @Test
+    suspend fun `findAppDraftIconUploadApiViewById returns different icon etags for icons with different hashes`() {
+        withMigratedDataStore { dataStore ->
+            dataStore.runInTransaction { tx ->
+                createSuccessfulAppDraftIconUploads(tx, ICON_SHA256, OTHER_ICON_SHA256).bind()
+            }
+                .unwrap2()
+
+            val [first, second] = dataStore
+                .runInTransaction { tx ->
+                    listOf("upload1", "upload2").map {
+                        tx.requireAppDraftIconUploadApiViewById(it).bind()
+                    }
+                }
+                .unwrap2()
+
+            assertNotEquals(
+                assertInstanceOf<AppDraftIconUploadApiView.Succeeded>(first).iconEtag,
+                assertInstanceOf<AppDraftIconUploadApiView.Succeeded>(second).iconEtag,
+            )
         }
     }
 
@@ -1144,11 +1280,7 @@ abstract class DataStoreConformanceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(
-        AppDraftIconUploadResult::class,
-        names = ["SUCCEEDED"],
-        mode = EnumSource.Mode.EXCLUDE,
-    )
+    @MethodSource("unsuccessfulAppDraftIconUploadResults")
     suspend fun `findUnreferencedBlobLocations includes location of blob of unsuccessful icon upload`(
         result: AppDraftIconUploadResult,
     ) {
@@ -1199,7 +1331,7 @@ abstract class DataStoreConformanceTest {
                 tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
                 tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
                 createAppDraftIconUpload(tx).bind()
-                tx.completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED).bind()
+                tx.completeAppDraftIconUpload("upload1", SUCCEEDED_RESULT).bind()
                 tx.deleteAppDraft("draft1").bind()
             }
                 .unwrap2()
@@ -1393,7 +1525,7 @@ abstract class DataStoreConformanceTest {
                 tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
                 createAppDraftIconUpload(tx).bind()
                 tx
-                    .completeAppDraftIconUpload("upload1", AppDraftIconUploadResult.SUCCEEDED)
+                    .completeAppDraftIconUpload("upload1", SUCCEEDED_RESULT)
                     .bind()
             }
                 .unwrap2()
@@ -1726,6 +1858,11 @@ abstract class DataStoreConformanceTest {
     }
 
     companion object {
+        data class FindAppDraftIconUploadApiViewByIdReturnsFailureOfUnsuccessfulUploadTestCase(
+            val result: AppDraftIconUploadResult,
+            val expectedView: AppDraftIconUploadApiView,
+        )
+
         data class HasPermissionReturnsTrueWithMinimalRelationships(
             val hasPermissionRequest: HasPermissionRequest,
             val saveRelationships: suspend (DataStore.Transaction) -> DataStoreResult<Unit>,
@@ -1766,6 +1903,15 @@ abstract class DataStoreConformanceTest {
                 }
             },
             HasPermissionReturnsTrueWithMinimalRelationships(
+                HasPermissionRequest.ViewAppDraftIconUpload("upload1", "user1"),
+            ) { tx ->
+                either {
+                    tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+                    tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+                    createAppDraftIconUpload(tx).bind()
+                }
+            },
+            HasPermissionReturnsTrueWithMinimalRelationships(
                 HasPermissionRequest.ViewAppDrafts("org1", "user1"),
             ) { tx ->
                 either {
@@ -1784,6 +1930,36 @@ abstract class DataStoreConformanceTest {
         private val ICON_UPLOAD_SOURCE = BlobLocation(BlobService.LOCAL, "uploads", "source1")
         private val ICON_UPLOAD_DESTINATION =
             BlobLocation(BlobService.LOCAL, "private", "destination1")
+        private val ICON_SHA256 = Sha256Hash.hash("icon1".toByteArray())
+        private val OTHER_ICON_SHA256 = Sha256Hash.hash("icon2".toByteArray())
+        private val SUCCEEDED_RESULT = AppDraftIconUploadResult.Succeeded(ICON_SHA256)
+
+        @JvmStatic
+        private fun appDraftIconUploadResults(): List<AppDraftIconUploadResult> {
+            return listOf(SUCCEEDED_RESULT) + unsuccessfulAppDraftIconUploadResults()
+        }
+
+        @JvmStatic
+        private fun unsuccessfulAppDraftIconUploadResults(): List<AppDraftIconUploadResult> {
+            return listOf(
+                AppDraftIconUploadResult.InvalidPng,
+                AppDraftIconUploadResult.InvalidImageDimensions,
+            )
+        }
+
+        @JvmStatic
+        private fun findAppDraftIconUploadApiViewByIdReturnsFailureOfUnsuccessfulUploadTestCases()
+                : List<FindAppDraftIconUploadApiViewByIdReturnsFailureOfUnsuccessfulUploadTestCase> =
+            listOf(
+                FindAppDraftIconUploadApiViewByIdReturnsFailureOfUnsuccessfulUploadTestCase(
+                    AppDraftIconUploadResult.InvalidPng,
+                    AppDraftIconUploadApiView.InvalidPng,
+                ),
+                FindAppDraftIconUploadApiViewByIdReturnsFailureOfUnsuccessfulUploadTestCase(
+                    AppDraftIconUploadResult.InvalidImageDimensions,
+                    AppDraftIconUploadApiView.InvalidImageDimensions,
+                ),
+            )
 
         private suspend fun createAppDraftIconUpload(
             tx: DataStore.Transaction,
@@ -1801,6 +1977,42 @@ abstract class DataStoreConformanceTest {
                 destination = destination,
                 createTime = UNIX_EPOCH,
             )
+        }
+
+        /**
+         * Creates an organization with two app drafts whose icon uploads, "upload1" and "upload2",
+         * succeeded with icons with the given hashes.
+         */
+        private suspend fun createSuccessfulAppDraftIconUploads(
+            tx: DataStore.Transaction,
+            firstIconSha256: Sha256Hash,
+            secondIconSha256: Sha256Hash,
+        ): DataStoreResult<Unit> = either {
+            tx.createOrgWithOwner("org1", "user1", ExternalUserId.Github(1), UNIX_EPOCH).bind()
+            tx.createAppDraft("draft1", "org1", UNIX_EPOCH).bind()
+            tx.createAppDraft("draft2", "org1", UNIX_EPOCH).bind()
+            createAppDraftIconUpload(tx).bind()
+            createAppDraftIconUpload(
+                tx = tx,
+                uploadId = "upload2",
+                appDraftId = "draft2",
+                source = ICON_UPLOAD_SOURCE.copy(objectKey = "source2"),
+                destinationBlobId = "blob2",
+                destination = ICON_UPLOAD_DESTINATION.copy(objectKey = "destination2"),
+            )
+                .bind()
+            tx
+                .completeAppDraftIconUpload(
+                    "upload1",
+                    AppDraftIconUploadResult.Succeeded(firstIconSha256),
+                )
+                .bind()
+            tx
+                .completeAppDraftIconUpload(
+                    "upload2",
+                    AppDraftIconUploadResult.Succeeded(secondIconSha256),
+                )
+                .bind()
         }
 
         private fun appName(value: String): AppName {

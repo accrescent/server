@@ -7,17 +7,21 @@ package app.accrescent.server.adapters.driving.api.console.grpc
 import app.accrescent.server.core.Error
 import app.accrescent.server.domain.ports.driving.api.console2.ActiveAppDraftLimitExceededError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIconAlreadyExistsError
+import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIconUploadError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingTextAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftError
 import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftListingTextError
 import app.accrescent.server.domain.ports.driving.api.console2.DeleteAppDraftError
 import app.accrescent.server.domain.ports.driving.api.console2.EtagMismatchError
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsError
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadError
 import app.accrescent.server.domain.ports.driving.api.console2.GetMyOrganizationError
 import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationError
 import app.accrescent.server.domain.ports.driving.api.console2.GetSelfError
 import app.accrescent.server.domain.ports.driving.api.console2.InsufficientPermissionError
+import app.accrescent.server.domain.ports.driving.api.console2.InvalidImageDimensionsError
 import app.accrescent.server.domain.ports.driving.api.console2.InvalidPageTokenError
+import app.accrescent.server.domain.ports.driving.api.console2.InvalidPngError
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesError
 import app.accrescent.server.domain.ports.driving.api.console2.ServerError
 import app.accrescent.server.domain.ports.driving.api.console2.UnauthenticatedError
@@ -68,6 +72,16 @@ fun toStatus(error: DeleteAppDraftError): Status {
 }
 
 fun toStatus(error: GetAppDraftDetailsError): Status {
+    return when (error) {
+        is UnauthenticatedError -> status(ErrorReason.ERROR_REASON_UNAUTHENTICATED, error)
+        is InsufficientPermissionError ->
+            status(ErrorReason.ERROR_REASON_INSUFFICIENT_PERMISSION, error)
+
+        is ServerError -> toStatus(error)
+    }
+}
+
+fun toStatus(error: GetAppDraftIconUploadError): Status {
     return when (error) {
         is UnauthenticatedError -> status(ErrorReason.ERROR_REASON_UNAUTHENTICATED, error)
         is InsufficientPermissionError ->
@@ -131,6 +145,14 @@ fun toStatus(error: UploadAppDraftIconError): Status {
 
         is AppDraftIconAlreadyExistsError -> status(ErrorReason.ERROR_REASON_ALREADY_EXISTS, error)
         is ServerError -> toStatus(error)
+    }
+}
+
+fun toStatus(error: AppDraftIconUploadError): Status {
+    return when (error) {
+        is InvalidPngError -> status(ErrorReason.ERROR_REASON_INVALID_PNG, error)
+        is InvalidImageDimensionsError ->
+            status(ErrorReason.ERROR_REASON_INVALID_IMAGE_DIMENSIONS, error)
     }
 }
 

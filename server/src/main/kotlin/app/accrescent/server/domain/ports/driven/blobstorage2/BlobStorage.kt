@@ -97,6 +97,14 @@ interface BlobStorage {
     suspend fun delete(version: BlobVersion): BlobStorageResult<Unit>
 
     /**
+     * Checks whether an object exists.
+     *
+     * @param location the location of the object to check.
+     * @return whether an object exists at [location].
+     */
+    suspend fun exists(location: BlobLocation): BlobStorageResult<Boolean>
+
+    /**
      * Lists the objects in a bucket.
      *
      * @param bucketName the name of the bucket in [service] to list the objects of.

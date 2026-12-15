@@ -108,6 +108,11 @@ CREATE TABLE app_draft_icon_uploads (
 CREATE TABLE app_draft_icons (
     app_draft_id stable_text PRIMARY KEY REFERENCES app_drafts(id),
     blob_id stable_text NOT NULL UNIQUE,
+    sha256 bytea NOT NULL CHECK (octet_length(sha256) = 32),
+    -- Use the expansion of stable_text for this column instead of stable_text directly since
+    -- virtual generated columns can't use columns using user-defined types in PostgreSQL 18 (see
+    -- https://www.postgresql.org/docs/18/ddl-generated-columns.html)
+    etag text COLLATE "ucs_basic" GENERATED ALWAYS AS (encode(sha256, 'base64')),
     UNIQUE (app_draft_id, blob_id),
     -- The owned blob must reference this icon back. The blob's own constraints then guarantee it's
     -- committed since only committed blobs can be owned by an icon.

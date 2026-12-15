@@ -7,11 +7,17 @@ package app.accrescent.server.domain.appstore
 import app.accrescent.server.core.Error
 import app.accrescent.server.core.ThrowableError
 import app.accrescent.server.core.causedBy
+import app.accrescent.server.core.unwrap
+import app.accrescent.server.domain.crypto.Sha256Hash
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
 import java.io.IOException
+import java.io.OutputStream
+import java.nio.file.Files
 import java.nio.file.Path
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import javax.imageio.IIOException
 import javax.imageio.ImageIO
 import javax.imageio.stream.FileImageInputStream
@@ -25,8 +31,10 @@ private const val REQUIRED_HEIGHT = 512
  * A valid app icon to be displayed in the store.
  *
  * App icons are PNGs exactly 512 x 512 pixels in size.
+ *
+ * @property sha256 the SHA-256 hash of the icon file's contents.
  */
-class AppIcon private constructor() {
+class AppIcon private constructor(val sha256: Sha256Hash) {
     companion object {
         /**
          * Parses an app icon from a file on the local filesystem.
@@ -45,7 +53,7 @@ class AppIcon private constructor() {
                         AppIconParseError.InvalidDimensions(width, height).left()
                     } else {
                         reader.read(0)
-                        AppIcon().right()
+                        AppIcon(hashFile(path)).right()
                     }
                 }
             } catch (e: IIOException) {
@@ -88,4 +96,21 @@ sealed class AppIconParseError : Error() {
             "expected icon dimensions of ${REQUIRED_WIDTH}x$REQUIRED_HEIGHT, but they were " +
                     "${width}x$height"
     }
+}
+
+/**
+ * Computes the SHA-256 hash of a file's contents.
+ *
+ * @param path the path of the file to hash.
+ * @return the SHA-256 hash of the file's contents.
+ * @throws IOException if reading the file fails.
+ */
+private fun hashFile(path: Path): Sha256Hash {
+    val digest = MessageDigest.getInstance("SHA-256")
+    DigestInputStream(Files.newInputStream(path), digest).use {
+        it.transferTo(OutputStream.nullOutputStream())
+    }
+
+    // SHA-256 digests are always 32 bytes long
+    return Sha256Hash.fromDigest(digest.digest()).unwrap()
 }

@@ -55,6 +55,17 @@ interface ConsoleApi {
     ): Either<GetAppDraftDetailsError, GetAppDraftDetailsResponse>
 
     /**
+     * Gets the status of an app draft icon upload.
+     *
+     * @param context the context for this call.
+     * @param request the request parameters.
+     */
+    suspend fun getAppDraftIconUpload(
+        context: CallContext,
+        request: GetAppDraftIconUploadRequest,
+    ): Either<GetAppDraftIconUploadError, GetAppDraftIconUploadResponse>
+
+    /**
      * Gets the organization of the currently authenticated user.
      *
      * @param context the context for this call.

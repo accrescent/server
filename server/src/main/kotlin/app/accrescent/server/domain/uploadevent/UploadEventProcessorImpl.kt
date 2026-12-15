@@ -72,7 +72,7 @@ class UploadEventProcessorImpl(
             .getOrElse { return@either }
 
         // Copy the icon to its reserved location to prepare to commit it
-        if (parseResult.isRight()) {
+        if (parseResult is Either.Right) {
             blobStorage.copy(version, pendingUpload.destination).bindMapLeft {
                 if (it is BlobStorageError.NotFound) {
                     logger.warn(
@@ -87,12 +87,15 @@ class UploadEventProcessorImpl(
             }
         }
 
-        val uploadResult = when (val error = parseResult.leftOrNull()) {
-            null -> AppDraftIconUploadResult.SUCCEEDED
-            is AppIconParseError.Io -> raise(toServerError(error))
-            is AppIconParseError.InvalidPng -> AppDraftIconUploadResult.INVALID_PNG
-            is AppIconParseError.InvalidDimensions ->
-                AppDraftIconUploadResult.INVALID_IMAGE_DIMENSIONS
+        val uploadResult = when (parseResult) {
+            is Either.Left -> when (val error = parseResult.value) {
+                is AppIconParseError.Io -> raise(toServerError(error))
+                is AppIconParseError.InvalidPng -> AppDraftIconUploadResult.InvalidPng
+                is AppIconParseError.InvalidDimensions ->
+                    AppDraftIconUploadResult.InvalidImageDimensions
+            }
+
+            is Either.Right -> AppDraftIconUploadResult.Succeeded(parseResult.value.sha256)
         }
         dataStore
             .runInTransaction { tx ->

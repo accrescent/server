@@ -16,6 +16,8 @@ import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftRes
 import app.accrescent.server.domain.ports.driving.api.console2.DeleteAppDraftRequest
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsRequest
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsResponse
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadRequest
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetMyOrganizationResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationRequest
 import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationResponse
@@ -30,11 +32,13 @@ import app.accrescent.server.domain.ports.driving.api.console2.UserRole
 import arrow.core.None
 import arrow.core.Some
 import arrow.core.some
+import build.buf.gen.accrescent.console.v1.appDraftIcon
 import build.buf.gen.accrescent.console.v1.appDraftListingText
 import build.buf.gen.accrescent.console.v1.appDraftSummary
 import build.buf.gen.accrescent.console.v1.createAppDraftListingTextResponse
 import build.buf.gen.accrescent.console.v1.createAppDraftResponse
 import build.buf.gen.accrescent.console.v1.getAppDraftDetailsResponse
+import build.buf.gen.accrescent.console.v1.getAppDraftIconUploadResponse
 import build.buf.gen.accrescent.console.v1.getMyOrganizationResponse
 import build.buf.gen.accrescent.console.v1.getOrganizationResponse
 import build.buf.gen.accrescent.console.v1.getSelfResponse
@@ -43,6 +47,8 @@ import build.buf.gen.accrescent.console.v1.organization
 import build.buf.gen.accrescent.console.v1.updateAppDraftListingTextResponse
 import build.buf.gen.accrescent.console.v1.uploadAppDraftIconResponse
 import build.buf.gen.accrescent.console.v1.user
+import com.google.protobuf.Empty
+import com.google.rpc.Status
 import build.buf.gen.accrescent.console.v1.AppDraftSummary as AppDraftSummaryProto
 import build.buf.gen.accrescent.console.v1.CreateAppDraftListingTextRequest as CreateAppDraftListingTextRequestProto
 import build.buf.gen.accrescent.console.v1.CreateAppDraftListingTextResponse as CreateAppDraftListingTextResponseProto
@@ -51,6 +57,8 @@ import build.buf.gen.accrescent.console.v1.CreateAppDraftResponse as CreateAppDr
 import build.buf.gen.accrescent.console.v1.DeleteAppDraftRequest as DeleteAppDraftRequestProto
 import build.buf.gen.accrescent.console.v1.GetAppDraftDetailsRequest as GetAppDraftDetailsRequestProto
 import build.buf.gen.accrescent.console.v1.GetAppDraftDetailsResponse as GetAppDraftDetailsResponseProto
+import build.buf.gen.accrescent.console.v1.GetAppDraftIconUploadRequest as GetAppDraftIconUploadRequestProto
+import build.buf.gen.accrescent.console.v1.GetAppDraftIconUploadResponse as GetAppDraftIconUploadResponseProto
 import build.buf.gen.accrescent.console.v1.GetMyOrganizationResponse as GetMyOrganizationResponseProto
 import build.buf.gen.accrescent.console.v1.GetOrganizationRequest as GetOrganizationRequestProto
 import build.buf.gen.accrescent.console.v1.GetOrganizationResponse as GetOrganizationResponseProto
@@ -62,6 +70,7 @@ import build.buf.gen.accrescent.console.v1.UpdateAppDraftListingTextResponse as 
 import build.buf.gen.accrescent.console.v1.UploadAppDraftIconRequest as UploadAppDraftIconRequestProto
 import build.buf.gen.accrescent.console.v1.UploadAppDraftIconResponse as UploadAppDraftIconResponseProto
 import build.buf.gen.accrescent.console.v1.UserRole as UserRoleProto
+import build.buf.gen.google.rpc.Status as StatusProto
 
 fun toDomain(request: CreateAppDraftRequestProto): CreateAppDraftRequest {
     return CreateAppDraftRequest(request.organizationId)
@@ -82,6 +91,10 @@ fun toDomain(request: DeleteAppDraftRequestProto): DeleteAppDraftRequest {
 
 fun toDomain(request: GetAppDraftDetailsRequestProto): GetAppDraftDetailsRequest {
     return GetAppDraftDetailsRequest(request.appDraftId)
+}
+
+fun toDomain(request: GetAppDraftIconUploadRequestProto): GetAppDraftIconUploadRequest {
+    return GetAppDraftIconUploadRequest(request.appDraftIconUploadId)
 }
 
 fun toDomain(request: GetOrganizationRequestProto): GetOrganizationRequest {
@@ -147,6 +160,23 @@ fun toProto(response: GetAppDraftDetailsResponse): GetAppDraftDetailsResponsePro
     }
 }
 
+fun toProto(response: GetAppDraftIconUploadResponse): GetAppDraftIconUploadResponseProto {
+    return getAppDraftIconUploadResponse {
+        when (response) {
+            GetAppDraftIconUploadResponse.AwaitingUpload ->
+                awaitingUpload = Empty.getDefaultInstance()
+
+            GetAppDraftIconUploadResponse.Processing -> processing = Empty.getDefaultInstance()
+            is GetAppDraftIconUploadResponse.Succeeded -> icon = appDraftIcon {
+                uri = response.icon.uri.intoString()
+                etag = response.icon.etag
+            }
+
+            is GetAppDraftIconUploadResponse.Failed -> error = toProto(toStatus(response.error))
+        }
+    }
+}
+
 fun toProto(response: GetMyOrganizationResponse): GetMyOrganizationResponseProto {
     return getMyOrganizationResponse {
         organizationId = response.organizationId
@@ -205,6 +235,10 @@ private fun toProto(summary: AppDraftSummary): AppDraftSummaryProto {
             androidApplicationId = it.androidApplicationId.value
         }
     }
+}
+
+private fun toProto(status: Status): StatusProto {
+    return StatusProto.parseFrom(status.toByteString())
 }
 
 fun toProto(role: UserRole): UserRoleProto {

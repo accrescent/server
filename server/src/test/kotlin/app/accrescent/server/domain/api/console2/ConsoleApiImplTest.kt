@@ -39,12 +39,16 @@ import app.accrescent.server.domain.ports.driving.api.console2.DeleteAppDraftReq
 import app.accrescent.server.domain.ports.driving.api.console2.EtagMismatchError
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsRequest
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsResponse
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadRequest
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetMyOrganizationResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationRequest
 import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetSelfResponse
 import app.accrescent.server.domain.ports.driving.api.console2.InsufficientPermissionError
+import app.accrescent.server.domain.ports.driving.api.console2.InvalidImageDimensionsError
 import app.accrescent.server.domain.ports.driving.api.console2.InvalidPageTokenError
+import app.accrescent.server.domain.ports.driving.api.console2.InvalidPngError
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesRequest
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesResponse
 import app.accrescent.server.domain.ports.driving.api.console2.Organization
@@ -65,6 +69,7 @@ import com.google.protobuf.timestamp
 import io.vertx.core.Vertx
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.AutoClose
 import org.junit.jupiter.api.Test
@@ -329,6 +334,219 @@ class ConsoleApiImplTest {
                 ),
                 response.unwrap(),
             )
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns Unauthenticated for unauthenticated request`() {
+        withMigratedDataStore { dataStore ->
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+
+            val response = consoleApi.getAppDraftIconUpload(
+                CallContext(None),
+                GetAppDraftIconUploadRequest("upload1"),
+            )
+
+            assertInstanceOf<UnauthenticatedError>(response.unwrapErr())
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns InsufficientPermission for unauthorized request`() {
+        withMigratedDataStore { dataStore ->
+            val idGenerator = IdGenerator(DeterministicRandomSource())
+            val context = signIn(dataStore, idGenerator = idGenerator)
+            val otherContext = signIn(
+                dataStore = dataStore,
+                externalUserId = ExternalUserId.Github(2),
+                idGenerator = idGenerator,
+            )
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val otherOrganizationId = consoleApi
+                .getMyOrganization(otherContext)
+                .unwrap()
+                .organizationId
+            val otherAppDraftId = consoleApi
+                .createAppDraft(otherContext, CreateAppDraftRequest(otherOrganizationId))
+                .unwrap()
+                .appDraftId
+            val otherUploadId = consoleApi
+                .uploadAppDraftIcon(otherContext, UploadAppDraftIconRequest(otherAppDraftId))
+                .unwrap()
+                .appDraftIconUploadId
+
+            val response = consoleApi.getAppDraftIconUpload(
+                context,
+                GetAppDraftIconUploadRequest(otherUploadId),
+            )
+
+            assertInstanceOf<InsufficientPermissionError>(response.unwrapErr())
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns InsufficientPermission for non-existent upload`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+
+            val response =
+                consoleApi.getAppDraftIconUpload(context, GetAppDraftIconUploadRequest("upload1"))
+
+            assertInstanceOf<InsufficientPermissionError>(response.unwrapErr())
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns AwaitingUpload when icon has not been uploaded`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val appDraftId = consoleApi
+                .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                .unwrap()
+                .appDraftId
+            val uploadId = consoleApi
+                .uploadAppDraftIcon(context, UploadAppDraftIconRequest(appDraftId))
+                .unwrap()
+                .appDraftIconUploadId
+
+            val response =
+                consoleApi.getAppDraftIconUpload(context, GetAppDraftIconUploadRequest(uploadId))
+
+            assertEquals(GetAppDraftIconUploadResponse.AwaitingUpload, response.unwrap())
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns Processing when uploaded icon has not been processed`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val appDraftId = consoleApi
+                .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                .unwrap()
+                .appDraftId
+            (val appDraftIconUploadId, val uploadUri, val uploadHeaders) = consoleApi
+                .uploadAppDraftIcon(context, UploadAppDraftIconRequest(appDraftId))
+                .unwrap()
+            httpPut(uploadUri, pngImage(), uploadHeaders)
+
+            val response = consoleApi.getAppDraftIconUpload(
+                context,
+                GetAppDraftIconUploadRequest(appDraftIconUploadId),
+            )
+
+            assertEquals(GetAppDraftIconUploadResponse.Processing, response.unwrap())
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns icon URI of successful upload`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val appDraftId = consoleApi
+                .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                .unwrap()
+                .appDraftId
+            val png = pngImage()
+            val uploadId =
+                setIcon(dataStore, blobStorage, consoleApi, context, appDraftId, tempDir, png)
+
+            val response =
+                consoleApi.getAppDraftIconUpload(context, GetAppDraftIconUploadRequest(uploadId))
+            val succeeded =
+                assertInstanceOf<GetAppDraftIconUploadResponse.Succeeded>(response.unwrap())
+            val [_, icon] = httpGet(succeeded.icon.uri)
+
+            assertEquals(png, icon)
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns same icon etag for icons with same content`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+
+            val [first, second] = List(2) {
+                val appDraftId = consoleApi
+                    .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                    .unwrap()
+                    .appDraftId
+                val png = pngImage()
+                val uploadId =
+                    setIcon(dataStore, blobStorage, consoleApi, context, appDraftId, tempDir, png)
+
+                getIconEtag(consoleApi, context, uploadId)
+            }
+
+            assertEquals(first, second)
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns different icon etags for icons with different content`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+
+            val [first, second] = List(2) { seed ->
+                val appDraftId = consoleApi
+                    .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                    .unwrap()
+                    .appDraftId
+                val png = pngImage(seed = seed)
+                val uploadId =
+                    setIcon(dataStore, blobStorage, consoleApi, context, appDraftId, tempDir, png)
+
+                getIconEtag(consoleApi, context, uploadId)
+            }
+
+            assertNotEquals(first, second)
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns InvalidPng for upload which is not a PNG`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val appDraftId = consoleApi
+                .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                .unwrap()
+                .appDraftId
+            val notPng = Bytes("not a PNG".encodeToByteArray())
+            val uploadId =
+                setIcon(dataStore, blobStorage, consoleApi, context, appDraftId, tempDir, notPng)
+
+            val response =
+                consoleApi.getAppDraftIconUpload(context, GetAppDraftIconUploadRequest(uploadId))
+
+            val failed = assertInstanceOf<GetAppDraftIconUploadResponse.Failed>(response.unwrap())
+            assertInstanceOf<InvalidPngError>(failed.error)
+        }
+    }
+
+    @Test
+    suspend fun `getAppDraftIconUpload returns InvalidImageDimensions for PNG with incorrect dimensions`() {
+        withMigratedDataStore { dataStore ->
+            val context = signIn(dataStore)
+            val consoleApi = makeConsoleApi(dataStore, blobStorage)
+            val appDraftId = consoleApi
+                .createAppDraft(context, CreateAppDraftRequest("org_1uMy9o9BqyoxomLjIEbctU"))
+                .unwrap()
+                .appDraftId
+            val png = pngImage(width = 256, height = 256)
+            val uploadId =
+                setIcon(dataStore, blobStorage, consoleApi, context, appDraftId, tempDir, png)
+
+            val response =
+                consoleApi.getAppDraftIconUpload(context, GetAppDraftIconUploadRequest(uploadId))
+
+            val failed = assertInstanceOf<GetAppDraftIconUploadResponse.Failed>(response.unwrap())
+            assertInstanceOf<InvalidImageDimensionsError>(failed.error)
         }
     }
 
@@ -948,7 +1166,10 @@ class ConsoleApiImplTest {
         }
 
         /**
-         * Uploads an icon for an app draft and processes it, making it the app draft's icon.
+         * Uploads an icon for an app draft and processes it, making it the app draft's icon if
+         * it's valid.
+         *
+         * @return the ID of the icon upload.
          */
         private suspend fun setIcon(
             dataStore: DataStore,
@@ -958,8 +1179,8 @@ class ConsoleApiImplTest {
             appDraftId: String,
             tempDirectory: Path,
             png: Bytes,
-        ) {
-            (val uploadUri, val uploadHeaders) = consoleApi
+        ): String {
+            (val appDraftIconUploadId, val uploadUri, val uploadHeaders) = consoleApi
                 .uploadAppDraftIcon(context, UploadAppDraftIconRequest(appDraftId))
                 .unwrap()
             httpPut(uploadUri, png, uploadHeaders)
@@ -970,6 +1191,23 @@ class ConsoleApiImplTest {
             )
                 .processAppDraftIconUpload(blobStorage.uploadEvents.receive())
                 .unwrap()
+
+            return appDraftIconUploadId
+        }
+
+        /**
+         * Gets the etag of the icon produced by a successful icon upload.
+         */
+        private suspend fun getIconEtag(
+            consoleApi: ConsoleApi,
+            context: CallContext,
+            uploadId: String,
+        ): String {
+            val response = consoleApi
+                .getAppDraftIconUpload(context, GetAppDraftIconUploadRequest(uploadId))
+                .unwrap()
+
+            return assertInstanceOf<GetAppDraftIconUploadResponse.Succeeded>(response).icon.etag
         }
 
         private suspend fun withMigratedDataStore(block: suspend (DataStore) -> Unit) {

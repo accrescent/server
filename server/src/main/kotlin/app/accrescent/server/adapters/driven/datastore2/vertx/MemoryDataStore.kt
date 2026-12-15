@@ -15,6 +15,7 @@ import app.accrescent.server.domain.authn.ExternalUserId
 import app.accrescent.server.domain.blob.BlobLocation
 import app.accrescent.server.domain.blob.BlobService
 import app.accrescent.server.domain.crypto.Sha256Hash
+import app.accrescent.server.domain.ports.driven.datastore2.AppDraftIconUploadApiView
 import app.accrescent.server.domain.ports.driven.datastore2.AppDraftIconUploadResult
 import app.accrescent.server.domain.ports.driven.datastore2.AppDraftListingTextApiView
 import app.accrescent.server.domain.ports.driven.datastore2.AppDraftSummaryApiView
@@ -174,7 +175,7 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
             Tuple.of(result.toSql(), uploadId),
         )
         when (result) {
-            AppDraftIconUploadResult.SUCCEEDED -> {
+            is AppDraftIconUploadResult.Succeeded -> {
                 connection.executeSingleUpdate(
                     """
                         UPDATE blobs
@@ -187,13 +188,17 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
                     Tuple.of(appDraftId, destinationBlobId),
                 )
                 connection.executeSingleUpdate(
-                    "INSERT INTO app_draft_icons (app_draft_id, blob_id) VALUES (?, ?)",
-                    Tuple.of(appDraftId, destinationBlobId),
+                    "INSERT INTO app_draft_icons (app_draft_id, blob_id, sha256) VALUES (?, ?, ?)",
+                    Tuple.of(
+                        appDraftId,
+                        destinationBlobId,
+                        result.iconSha256.digest().copyToByteArray(),
+                    ),
                 )
             }
 
-            AppDraftIconUploadResult.INVALID_PNG,
-            AppDraftIconUploadResult.INVALID_IMAGE_DIMENSIONS -> connection.executeSingleUpdate(
+            AppDraftIconUploadResult.InvalidPng,
+            AppDraftIconUploadResult.InvalidImageDimensions -> connection.executeSingleUpdate(
                 "DELETE FROM blobs WHERE id = ?",
                 Tuple.of(destinationBlobId),
             )
@@ -385,6 +390,46 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
         )
     }
 
+    override suspend fun findAppDraftIconUploadApiViewById(
+        uploadId: String,
+    ): DataStoreResult<Option<AppDraftIconUploadApiView>> = either {
+        connection.executeOptionalQuery(
+            """
+                SELECT
+                    app_draft_icon_uploads.result,
+                    app_draft_icon_uploads.source_service,
+                    app_draft_icon_uploads.source_bucket_name,
+                    app_draft_icon_uploads.source_object_key,
+                    icon_blobs.service,
+                    icon_blobs.bucket_name,
+                    icon_blobs.object_key,
+                    app_draft_icons.etag
+                FROM app_draft_icon_uploads
+                LEFT JOIN app_draft_icons
+                ON app_draft_icons.app_draft_id = app_draft_icon_uploads.app_draft_id
+                LEFT JOIN blobs AS icon_blobs ON icon_blobs.id = app_draft_icons.blob_id
+                WHERE app_draft_icon_uploads.id = ?
+            """.trimIndent(),
+            Tuple.of(uploadId),
+        )
+            .map {
+                when (val result = it.getSafeValue<String>(0).getOrNull()) {
+                    null -> AppDraftIconUploadApiView.Pending(it.requireBlobLocation(1))
+                    "succeeded" -> AppDraftIconUploadApiView.Succeeded(
+                        iconLocation = it.requireBlobLocation(4),
+                        iconEtag = it.requireValue<String>(7),
+                    )
+
+                    "invalid_png" -> AppDraftIconUploadApiView.InvalidPng
+                    "invalid_image_dimensions" -> AppDraftIconUploadApiView.InvalidImageDimensions
+                    else -> raise(
+                        DataStoreError.IllegalState()
+                            .causedBy(UnknownAppDraftIconUploadResult(0, result)),
+                    )
+                }
+            }
+    }
+
     override suspend fun findAppDraftListingTextApiViewByAppDraftId(
         appDraftId: String,
     ): DataStoreResult<Option<AppDraftListingTextApiView>> = either {
@@ -538,6 +583,17 @@ private class MemoryTransaction(private val connection: SqlConnection) : DataSto
                     FROM app_drafts
                     JOIN organizations ON organizations.id = app_drafts.organization_id
                     WHERE app_drafts.id = ? AND organizations.owner_user_id = ?
+                )
+                """.trimIndent()
+
+            is HasPermissionRequest.ViewAppDraftIconUpload ->
+                """
+                SELECT EXISTS(
+                    SELECT 1
+                    FROM app_draft_icon_uploads
+                    JOIN app_drafts ON app_drafts.id = app_draft_icon_uploads.app_draft_id
+                    JOIN organizations ON organizations.id = app_drafts.organization_id
+                    WHERE app_draft_icon_uploads.id = ? AND organizations.owner_user_id = ?
                 )
                 """.trimIndent()
         }
@@ -736,9 +792,9 @@ private fun BlobService.toSql(): String {
  */
 private fun AppDraftIconUploadResult.toSql(): String {
     return when (this) {
-        AppDraftIconUploadResult.SUCCEEDED -> "succeeded"
-        AppDraftIconUploadResult.INVALID_PNG -> "invalid_png"
-        AppDraftIconUploadResult.INVALID_IMAGE_DIMENSIONS -> "invalid_image_dimensions"
+        is AppDraftIconUploadResult.Succeeded -> "succeeded"
+        AppDraftIconUploadResult.InvalidPng -> "invalid_png"
+        AppDraftIconUploadResult.InvalidImageDimensions -> "invalid_image_dimensions"
     }
 }
 

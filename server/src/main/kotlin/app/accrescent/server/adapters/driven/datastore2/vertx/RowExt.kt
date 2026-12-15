@@ -115,3 +115,14 @@ class UnknownBlobService(columnIndex: Int, value: String) : Error() {
     override val message =
         "expected column $columnIndex to be a blob service, but it was \"$value\""
 }
+
+/**
+ * A row value was not a known app draft icon upload result.
+ *
+ * @param columnIndex the index of the column the value was fetched from.
+ * @param value the value fetched from the database.
+ */
+class UnknownAppDraftIconUploadResult(columnIndex: Int, value: String) : Error() {
+    override val message =
+        "expected column $columnIndex to be an app draft icon upload result, but it was \"$value\""
+}

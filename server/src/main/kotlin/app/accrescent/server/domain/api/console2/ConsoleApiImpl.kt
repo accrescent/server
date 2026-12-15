@@ -15,11 +15,13 @@ import app.accrescent.server.domain.IdType
 import app.accrescent.server.domain.authn.ExternalUserId
 import app.accrescent.server.domain.blob.BlobLocation
 import app.accrescent.server.domain.ports.driven.blobstorage2.BlobStorage
+import app.accrescent.server.domain.ports.driven.datastore2.AppDraftIconUploadApiView
 import app.accrescent.server.domain.ports.driven.datastore2.AppDraftSummarySortKey
 import app.accrescent.server.domain.ports.driven.datastore2.DataStore
 import app.accrescent.server.domain.ports.driven.datastore2.HasPermissionRequest
 import app.accrescent.server.domain.ports.driven.timestampsource.TimestampSource
 import app.accrescent.server.domain.ports.driving.api.console2.ActiveAppDraftLimitExceededError
+import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIcon
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIconAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingText
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingTextAlreadyExistsError
@@ -38,6 +40,9 @@ import app.accrescent.server.domain.ports.driving.api.console2.EtagMismatchError
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsError
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsRequest
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsResponse
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadError
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadRequest
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetMyOrganizationError
 import app.accrescent.server.domain.ports.driving.api.console2.GetMyOrganizationResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationError
@@ -46,7 +51,9 @@ import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationRe
 import app.accrescent.server.domain.ports.driving.api.console2.GetSelfError
 import app.accrescent.server.domain.ports.driving.api.console2.GetSelfResponse
 import app.accrescent.server.domain.ports.driving.api.console2.InsufficientPermissionError
+import app.accrescent.server.domain.ports.driving.api.console2.InvalidImageDimensionsError
 import app.accrescent.server.domain.ports.driving.api.console2.InvalidPageTokenError
+import app.accrescent.server.domain.ports.driving.api.console2.InvalidPngError
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesError
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesRequest
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesResponse
@@ -212,6 +219,56 @@ class ConsoleApiImpl(
                 )
             },
         )
+    }
+
+    override suspend fun getAppDraftIconUpload(
+        context: CallContext,
+        request: GetAppDraftIconUploadRequest,
+    ): Either<GetAppDraftIconUploadError, GetAppDraftIconUploadResponse> = either {
+        val currentTime = timestampSource.now()
+        val upload = dataStore.runInTransaction { tx ->
+            val userId = authenticateCaller(tx, context.sessionId, currentTime)
+
+            val hasPermission = tx
+                .hasPermission(
+                    HasPermissionRequest.ViewAppDraftIconUpload(
+                        request.appDraftIconUploadId,
+                        userId,
+                    ),
+                )
+                .bindMapLeft(::toServerError)
+            ensure(hasPermission, ::InsufficientPermissionError)
+
+            // The upload is guaranteed to exist since permission is granted
+            tx
+                .requireAppDraftIconUploadApiViewById(request.appDraftIconUploadId)
+                .bindMapLeft(::toServerError)
+        }
+            .bindMapLeft(::toServerError)
+            .bind()
+
+        when (upload) {
+            is AppDraftIconUploadApiView.Pending -> {
+                val uploaded = blobStorage.exists(upload.source).bindMapLeft(::toServerError)
+                if (uploaded) {
+                    GetAppDraftIconUploadResponse.Processing
+                } else {
+                    GetAppDraftIconUploadResponse.AwaitingUpload
+                }
+            }
+
+            is AppDraftIconUploadApiView.Succeeded -> {
+                val iconUri =
+                    blobStorage.signDownloadUri(upload.iconLocation).bindMapLeft(::toServerError)
+                GetAppDraftIconUploadResponse.Succeeded(AppDraftIcon(iconUri, upload.iconEtag))
+            }
+
+            AppDraftIconUploadApiView.InvalidPng ->
+                GetAppDraftIconUploadResponse.Failed(InvalidPngError())
+
+            AppDraftIconUploadApiView.InvalidImageDimensions ->
+                GetAppDraftIconUploadResponse.Failed(InvalidImageDimensionsError())
+        }
     }
 
     override suspend fun getMyOrganization(

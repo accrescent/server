@@ -11,6 +11,7 @@ import app.accrescent.server.domain.android.ApplicationId
 import app.accrescent.server.domain.android.VersionName
 import app.accrescent.server.domain.appstore.AppName
 import app.accrescent.server.domain.appstore.AppShortDescription
+import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIcon
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingText
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftSummary
 import app.accrescent.server.domain.ports.driving.api.console2.AppPackageSummary
@@ -21,10 +22,13 @@ import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftRes
 import app.accrescent.server.domain.ports.driving.api.console2.DeleteAppDraftRequest
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsRequest
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsResponse
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadRequest
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetMyOrganizationResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationRequest
 import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationResponse
 import app.accrescent.server.domain.ports.driving.api.console2.GetSelfResponse
+import app.accrescent.server.domain.ports.driving.api.console2.InvalidPngError
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesRequest
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesResponse
 import app.accrescent.server.domain.ports.driving.api.console2.Organization
@@ -37,6 +41,8 @@ import app.accrescent.server.domain.ports.driving.api.console2.UserRole
 import app.accrescent.server.domain.uri.HttpUri
 import arrow.core.None
 import arrow.core.Some
+import build.buf.gen.accrescent.console.v1.ErrorReason
+import build.buf.gen.accrescent.console.v1.appDraftIcon
 import build.buf.gen.accrescent.console.v1.appDraftListingText
 import build.buf.gen.accrescent.console.v1.appDraftSummary
 import build.buf.gen.accrescent.console.v1.createAppDraftListingTextRequest
@@ -46,6 +52,8 @@ import build.buf.gen.accrescent.console.v1.createAppDraftResponse
 import build.buf.gen.accrescent.console.v1.deleteAppDraftRequest
 import build.buf.gen.accrescent.console.v1.getAppDraftDetailsRequest
 import build.buf.gen.accrescent.console.v1.getAppDraftDetailsResponse
+import build.buf.gen.accrescent.console.v1.getAppDraftIconUploadRequest
+import build.buf.gen.accrescent.console.v1.getAppDraftIconUploadResponse
 import build.buf.gen.accrescent.console.v1.getMyOrganizationResponse
 import build.buf.gen.accrescent.console.v1.getOrganizationRequest
 import build.buf.gen.accrescent.console.v1.getOrganizationResponse
@@ -58,7 +66,10 @@ import build.buf.gen.accrescent.console.v1.updateAppDraftListingTextResponse
 import build.buf.gen.accrescent.console.v1.uploadAppDraftIconRequest
 import build.buf.gen.accrescent.console.v1.uploadAppDraftIconResponse
 import build.buf.gen.accrescent.console.v1.user
+import com.google.protobuf.Empty
 import com.google.protobuf.fieldMask
+import com.google.rpc.Code
+import com.google.rpc.ErrorInfo
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import build.buf.gen.accrescent.console.v1.UserRole as UserRoleProto
@@ -100,6 +111,14 @@ class MessageConvertersTest {
     fun `toDomain correctly converts GetAppDraftDetailsRequest`() {
         val proto = getAppDraftDetailsRequest { appDraftId = "draft1" }
         val domain = GetAppDraftDetailsRequest("draft1")
+
+        assertEquals(domain, toDomain(proto))
+    }
+
+    @Test
+    fun `toDomain correctly converts GetAppDraftIconUploadRequest`() {
+        val proto = getAppDraftIconUploadRequest { appDraftIconUploadId = "upload1" }
+        val domain = GetAppDraftIconUploadRequest("upload1")
 
         assertEquals(domain, toDomain(proto))
     }
@@ -229,6 +248,57 @@ class MessageConvertersTest {
         val proto = getAppDraftDetailsResponse {}
 
         assertEquals(proto, toProto(domain))
+    }
+
+    @Test
+    fun `toProto correctly converts AwaitingUpload GetAppDraftIconUploadResponse`() {
+        val domain = GetAppDraftIconUploadResponse.AwaitingUpload
+        val proto = getAppDraftIconUploadResponse { awaitingUpload = Empty.getDefaultInstance() }
+
+        assertEquals(proto, toProto(domain))
+    }
+
+    @Test
+    fun `toProto correctly converts Processing GetAppDraftIconUploadResponse`() {
+        val domain = GetAppDraftIconUploadResponse.Processing
+        val proto = getAppDraftIconUploadResponse { processing = Empty.getDefaultInstance() }
+
+        assertEquals(proto, toProto(domain))
+    }
+
+    @Test
+    fun `toProto correctly converts Succeeded GetAppDraftIconUploadResponse`() {
+        val domain = GetAppDraftIconUploadResponse.Succeeded(
+            AppDraftIcon(
+                uri = HttpUri.fromString("https://example.com/icon.png").unwrap(),
+                etag = "etag1",
+            ),
+        )
+        val proto = getAppDraftIconUploadResponse {
+            icon = appDraftIcon {
+                uri = "https://example.com/icon.png"
+                etag = "etag1"
+            }
+        }
+
+        assertEquals(proto, toProto(domain))
+    }
+
+    @Test
+    fun `toProto correctly converts Failed GetAppDraftIconUploadResponse`() {
+        val domain = GetAppDraftIconUploadResponse.Failed(InvalidPngError())
+        val expectedErrorInfo = ErrorInfo.newBuilder()
+            .setReason(ErrorReason.ERROR_REASON_INVALID_PNG.name)
+            .setDomain("console.accrescent.app")
+            .build()
+
+        val proto = toProto(domain)
+        val errorInfo = proto.error.detailsList.single().unpack(ErrorInfo::class.java)
+
+        assertEquals(
+            Code.INVALID_ARGUMENT to expectedErrorInfo,
+            Code.forNumber(proto.error.code) to errorInfo,
+        )
     }
 
     @Test

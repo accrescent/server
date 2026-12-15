@@ -126,7 +126,7 @@ interface DataStore {
          * Completes a pending app draft icon upload.
          *
          * Completing an upload releases its destination blob. If [result] is
-         * [AppDraftIconUploadResult.SUCCEEDED], the destination blob becomes the app draft's icon.
+         * [AppDraftIconUploadResult.Succeeded], the destination blob becomes the app draft's icon.
          * Otherwise, it's deleted.
          *
          * Does nothing if the upload does not exist or was already completed.
@@ -134,7 +134,7 @@ interface DataStore {
          * @param uploadId the ID of the upload to complete.
          * @param result the result of processing the upload.
          * @return [DataStoreError.ConsistencyViolation] if the upload is pending, [result] is
-         * [AppDraftIconUploadResult.SUCCEEDED], and the app draft already has an icon.
+         * [AppDraftIconUploadResult.Succeeded], and the app draft already has an icon.
          */
         abstract suspend fun completeAppDraftIconUpload(
             uploadId: String,
@@ -275,6 +275,16 @@ interface DataStore {
         ): DataStoreResult<Unit>
 
         /**
+         * Finds the API view of an app draft icon upload.
+         *
+         * @param uploadId the ID of the upload to find.
+         * @return the API view of the upload, or [None] if no upload with the given ID exists.
+         */
+        abstract suspend fun findAppDraftIconUploadApiViewById(
+            uploadId: String,
+        ): DataStoreResult<Option<AppDraftIconUploadApiView>>
+
+        /**
          * Finds the API view of an app draft's listing text.
          *
          * @param appDraftId the ID of the app draft to find the listing text of.
@@ -397,6 +407,20 @@ interface DataStore {
             name: Option<AppName>,
             shortDescription: Option<AppShortDescription>,
         ): DataStoreResult<Option<String>>
+
+        /**
+         * Finds the API view of an app draft icon upload.
+         *
+         * @param uploadId the ID of the upload to find.
+         * @return the API view of the upload, or [DataStoreError.EntityNotFound] if no upload with
+         * the given ID exists.
+         */
+        suspend fun requireAppDraftIconUploadApiViewById(
+            uploadId: String,
+        ): DataStoreResult<AppDraftIconUploadApiView> {
+            return findAppDraftIconUploadApiViewById(uploadId)
+                .flatMap { it.toEither { DataStoreError.EntityNotFound() } }
+        }
 
         /**
          * Finds the API view of an organization.

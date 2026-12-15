@@ -133,6 +133,12 @@ class LocalBlobStorage private constructor(
         ensure(removed, BlobStorageError::NotFound)
     }
 
+    override suspend fun exists(location: BlobLocation): BlobStorageResult<Boolean> = either {
+        ensureSupported(location)
+
+        liveGenerations.containsKey(location)
+    }
+
     override suspend fun list(
         bucketName: String,
         pageToken: Option<String>,

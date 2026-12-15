@@ -6,17 +6,21 @@ package app.accrescent.server.adapters.driving.api.console.grpc
 
 import app.accrescent.server.domain.ports.driving.api.console2.ActiveAppDraftLimitExceededError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIconAlreadyExistsError
+import app.accrescent.server.domain.ports.driving.api.console2.AppDraftIconUploadError
 import app.accrescent.server.domain.ports.driving.api.console2.AppDraftListingTextAlreadyExistsError
 import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftError
 import app.accrescent.server.domain.ports.driving.api.console2.CreateAppDraftListingTextError
 import app.accrescent.server.domain.ports.driving.api.console2.DeleteAppDraftError
 import app.accrescent.server.domain.ports.driving.api.console2.EtagMismatchError
 import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftDetailsError
+import app.accrescent.server.domain.ports.driving.api.console2.GetAppDraftIconUploadError
 import app.accrescent.server.domain.ports.driving.api.console2.GetMyOrganizationError
 import app.accrescent.server.domain.ports.driving.api.console2.GetOrganizationError
 import app.accrescent.server.domain.ports.driving.api.console2.GetSelfError
 import app.accrescent.server.domain.ports.driving.api.console2.InsufficientPermissionError
+import app.accrescent.server.domain.ports.driving.api.console2.InvalidImageDimensionsError
 import app.accrescent.server.domain.ports.driving.api.console2.InvalidPageTokenError
+import app.accrescent.server.domain.ports.driving.api.console2.InvalidPngError
 import app.accrescent.server.domain.ports.driving.api.console2.ListAppDraftSummariesError
 import app.accrescent.server.domain.ports.driving.api.console2.ServerError
 import app.accrescent.server.domain.ports.driving.api.console2.UnauthenticatedError
@@ -74,6 +78,18 @@ class ErrorConvertersTest {
     @MethodSource("toStatusCorrectlyConvertsGetAppDraftDetailsErrorTestCases")
     fun `toStatus correctly converts GetAppDraftDetailsError`(
         testCase: ToStatusCorrectlyConvertsGetAppDraftDetailsErrorTestCase,
+    ) {
+        val status = toStatus(testCase.error)
+
+        assertEquals(testCase.expectedCode, Code.forNumber(status.code))
+        assertTrue(status.message.isNotEmpty())
+        assertEquals(testCase.expectedErrorInfo, unpackErrorInfo(status))
+    }
+
+    @ParameterizedTest
+    @MethodSource("toStatusCorrectlyConvertsGetAppDraftIconUploadErrorTestCases")
+    fun `toStatus correctly converts GetAppDraftIconUploadError`(
+        testCase: ToStatusCorrectlyConvertsGetAppDraftIconUploadErrorTestCase,
     ) {
         val status = toStatus(testCase.error)
 
@@ -155,6 +171,18 @@ class ErrorConvertersTest {
     }
 
     @ParameterizedTest
+    @MethodSource("toStatusCorrectlyConvertsAppDraftIconUploadErrorTestCases")
+    fun `toStatus correctly converts AppDraftIconUploadError`(
+        testCase: ToStatusCorrectlyConvertsAppDraftIconUploadErrorTestCase,
+    ) {
+        val status = toStatus(testCase.error)
+
+        assertEquals(testCase.expectedCode, Code.forNumber(status.code))
+        assertTrue(status.message.isNotEmpty())
+        assertEquals(testCase.expectedErrorInfo, unpackErrorInfo(status))
+    }
+
+    @ParameterizedTest
     @MethodSource("toStatusCorrectlyConvertsServerErrorTestCases")
     fun `toStatus correctly converts ServerError`(
         testCase: ToStatusCorrectlyConvertsServerErrorTestCase,
@@ -191,6 +219,12 @@ class ErrorConvertersTest {
             val expectedErrorInfo: ErrorInfo,
         )
 
+        data class ToStatusCorrectlyConvertsGetAppDraftIconUploadErrorTestCase(
+            val error: GetAppDraftIconUploadError,
+            val expectedCode: Code,
+            val expectedErrorInfo: ErrorInfo,
+        )
+
         data class ToStatusCorrectlyConvertsGetMyOrganizationErrorTestCase(
             val error: GetMyOrganizationError,
             val expectedCode: Code,
@@ -223,6 +257,12 @@ class ErrorConvertersTest {
 
         data class ToStatusCorrectlyConvertsUploadAppDraftIconErrorTestCase(
             val error: UploadAppDraftIconError,
+            val expectedCode: Code,
+            val expectedErrorInfo: ErrorInfo,
+        )
+
+        data class ToStatusCorrectlyConvertsAppDraftIconUploadErrorTestCase(
+            val error: AppDraftIconUploadError,
             val expectedCode: Code,
             val expectedErrorInfo: ErrorInfo,
         )
@@ -304,6 +344,23 @@ class ErrorConvertersTest {
                     errorInfo(ErrorReason.ERROR_REASON_UNAUTHENTICATED),
                 ),
                 ToStatusCorrectlyConvertsGetAppDraftDetailsErrorTestCase(
+                    InsufficientPermissionError(),
+                    Code.PERMISSION_DENIED,
+                    errorInfo(ErrorReason.ERROR_REASON_INSUFFICIENT_PERMISSION),
+                ),
+            )
+        }
+
+        @JvmStatic
+        private fun toStatusCorrectlyConvertsGetAppDraftIconUploadErrorTestCases():
+                List<ToStatusCorrectlyConvertsGetAppDraftIconUploadErrorTestCase> {
+            return listOf(
+                ToStatusCorrectlyConvertsGetAppDraftIconUploadErrorTestCase(
+                    UnauthenticatedError(),
+                    Code.UNAUTHENTICATED,
+                    errorInfo(ErrorReason.ERROR_REASON_UNAUTHENTICATED),
+                ),
+                ToStatusCorrectlyConvertsGetAppDraftIconUploadErrorTestCase(
                     InsufficientPermissionError(),
                     Code.PERMISSION_DENIED,
                     errorInfo(ErrorReason.ERROR_REASON_INSUFFICIENT_PERMISSION),
@@ -414,6 +471,23 @@ class ErrorConvertersTest {
                     AppDraftIconAlreadyExistsError(),
                     Code.ALREADY_EXISTS,
                     errorInfo(ErrorReason.ERROR_REASON_ALREADY_EXISTS),
+                ),
+            )
+        }
+
+        @JvmStatic
+        private fun toStatusCorrectlyConvertsAppDraftIconUploadErrorTestCases():
+                List<ToStatusCorrectlyConvertsAppDraftIconUploadErrorTestCase> {
+            return listOf(
+                ToStatusCorrectlyConvertsAppDraftIconUploadErrorTestCase(
+                    InvalidPngError(),
+                    Code.INVALID_ARGUMENT,
+                    errorInfo(ErrorReason.ERROR_REASON_INVALID_PNG),
+                ),
+                ToStatusCorrectlyConvertsAppDraftIconUploadErrorTestCase(
+                    InvalidImageDimensionsError(),
+                    Code.INVALID_ARGUMENT,
+                    errorInfo(ErrorReason.ERROR_REASON_INVALID_IMAGE_DIMENSIONS),
                 ),
             )
         }

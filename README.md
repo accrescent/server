@@ -8,6 +8,9 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 The next-generation Accrescent developer console.
 
+> [!NOTE]
+> This project has been moved to the [accrescent repository] and no longer receives updates here.
+
 ## About
 
 The Accrescent server is the backend server technology that powers [Accrescent]. It currently
@@ -26,4 +29,5 @@ Something missing you think you could add? If you're interested in contributing,
 helpful information.
 
 [Accrescent]: https://accrescent.app
+[accrescent repository]: https://github.com/accrescent/accrescent
 [contributing guidelines]: CONTRIBUTING.md
